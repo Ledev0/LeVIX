@@ -34,44 +34,45 @@ local function relative_label(path, build_dir)
 	return vim.fn.fnamemodify(path, ":t")
 end
 
---- Ask the user to pick an executable when a CMake build produced several.
---- Refuses artifacts that this build did not actually produce (stale guard).
+--- Ask the user to pick an executable verified by this build.
+--- Candidates come from build.resolve_executables(): declared CMake targets
+--- (including unchanged siblings) and artifacts actually modified by the
+--- build. Unverifiable artifacts are refused with an explicit reason.
 ---@param project table
 ---@param on_pick fun(exe: table)
 local function resolve_exe(project, on_pick)
 	local build = require("core.levix.cpp.build")
-	local exes = build.find_executables(project.build_dir)
+	local selection = build.resolve_executables(project.build_dir, build.last)
 
-	if #exes == 0 then
-		notify("build succeeded but no executable found in " .. project.build_dir, vim.log.levels.ERROR)
+	if #selection.candidates == 0 then
+		notify(
+			selection.reason or ("no verified executable found in " .. project.build_dir),
+			vim.log.levels.ERROR
+		)
 		return
 	end
-
-	local function pick(exe)
-		if build.is_stale(exe.path, build.last) then
-			-- Common for up-to-date sibling targets in incremental multi-target
-			-- builds, so warn instead of blocking the run.
-			notify(
-				"'" .. exe.name .. "' was not relinked by this build (up-to-date or leftover artifact)",
-				vim.log.levels.WARN
-			)
-		end
-		on_pick(exe)
+	if selection.reason and not selection.target_aware then
+		notify(selection.reason, vim.log.levels.WARN)
 	end
 
+	local exes = selection.candidates
 	if #exes == 1 then
-		pick(exes[1])
+		on_pick(exes[1])
 		return
 	end
 
 	vim.ui.select(exes, {
 		prompt = "LeVIX: multiple executables — pick one",
 		format_item = function(exe)
-			return relative_label(exe.path, project.build_dir)
+			local label = relative_label(exe.path, project.build_dir)
+			if exe.unchanged then
+				label = label .. "  [unchanged]"
+			end
+			return label
 		end,
 	}, function(choice)
 		if choice then
-			pick(choice)
+			on_pick(choice)
 		end
 	end)
 end

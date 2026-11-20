@@ -358,7 +358,7 @@ Toggles the transparent background (implemented in `lua/core/levix/transparency.
 
 ## C++ Build Module
 
-A dedicated C++ workflow (first slice of C++ Overkill Mode) in `lua/core/levix/cpp/`. Detects CMake vs single-file projects, builds asynchronously, and runs/debugs the binary produced by the **same** build operation — a failed build can never run a stale executable, and a picked artifact older than a build that actually linked is flagged.
+A dedicated C++ workflow (first slice of C++ Overkill Mode) in `lua/core/levix/cpp/`. Detects CMake vs single-file projects, builds asynchronously, and runs/debugs the executable resolved from the **same** build operation — a failed build can never run a stale executable. CMake executables are verified against the targets declared by the generated build system, so unchanged sibling targets remain selectable while artifacts that cannot be tied to the build are refused with an explicit reason.
 
 ### Files
 
@@ -375,10 +375,10 @@ A dedicated C++ workflow (first slice of C++ Overkill Mode) in `lua/core/levix/c
 | Command | Behavior |
 |---|---|
 | `:LeVIXCppConfigure` | Configure CMake (`-S <root> -B <root>/build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, Ninja when installed, `CMAKE_BUILD_TYPE=Debug` only on fresh caches) |
-| `:LeVIXCppBuild` | Build current project (auto-configures when the cache or `compile_commands.json` is missing; refuses overlapping builds) |
+| `:LeVIXCppBuild` | Build current project (auto-configures when the cache or `compile_commands.json` is missing; a single operation lock prevents overlapping configure/build/clean) |
 | `:LeVIXCppRun` | Build, then run — single-file in `~/.cache/nvim/levix/cpp/<hash>/`, CMake from `<build>/`; output in the shared LeVIX float (ENTER closes) |
-| `:LeVIXCppDebug` | Build, then debug the produced binary with codelldb (stops on entry) |
-| `:LeVIXCppClean` | Clean `<root>/build` (requires `CMakeLists.txt`, refuses `/` and `$HOME`, needs UI confirmation) or the single-file cache dir |
+| `:LeVIXCppDebug` | Build, then debug the selected/verified binary with codelldb (stops on entry) |
+| `:LeVIXCppClean` | Clean `<root>/build` (requires `CMakeLists.txt`, refuses `/` and `$HOME`, needs UI confirmation, rejected while a build/configure is active) or the single-file cache dir |
 
 Keymaps (buffer-local, C/C++ buffers): `<leader>bc` configure, `<leader>bb` build, `<leader>br` build & run, `<leader>bd` build & debug, `<leader>bx` clean.
 
@@ -388,15 +388,17 @@ Keymaps (buffer-local, C/C++ buffers): `<leader>bc` configure, `<leader>bb` buil
 
 ### CMake mode
 
-`CMakeLists.txt` detected by walking upward; dedicated `<root>/build` dir preserved across builds (generator/build type never overridden once a cache exists). After a build the module walks the build tree (depth ≤ 3) for executables — a single match is used directly, multiple matches open a `vim.ui.select` picker instead of guessing. Libraries (`*.so*`, `*.a`, `*.o`), `CMakeFiles/`, `_deps/` and `Testing/` are ignored; candidates are sorted newest first.
+`CMakeLists.txt` detected by walking upward; dedicated `<root>/build` dir preserved across builds (generator/build type never overridden once a cache exists). After a build the module reads executable target paths from the generated build system (Ninja `EXECUTABLE_LINKER` edges or CMake `link.txt`) and resolves them to runnable files (including custom runtime output dirs). A single verified match is used directly; multiple matches open a `vim.ui.select` picker (unchanged siblings are marked `[unchanged]`) instead of guessing. Libraries (`*.so*`, `*.a`, `*.o`), `CMakeFiles/`, `_deps/` and `Testing/` are ignored; candidates are sorted newest first.
+
+If a generator exposes no target metadata, only artifacts modified after the build started are offered. When that also yields nothing, LeVIX reports the limitation and refuses to run/debug an unverified executable rather than falling back to the newest file.
 
 ### Errors & navigation
 
-Build output appears in a floating window (quickfix list populated from `file:line[:col]: severity: message`, relative paths resolved against the build cwd and the list cleared on success); build failures are notified distinctly from execution failures. Compiler output is preserved in the float on failure; suppressed on success when chained from run/debug.
+Build output appears in a floating window clamped to the editor dimensions (borderless fallback on very small screens); quickfix list populated from `file:line[:col]: severity: message`, relative paths resolved against the build cwd and the list cleared on success. Build failures are notified distinctly from execution failures. Compiler output is preserved in the float on failure; suppressed on success when chained from run/debug.
 
 ### Tests
 
-`nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua` — 32 headless checks (detection incl. headers and case-insensitive extensions, paths with spaces, C/C++ command construction, spawn failures without tracebacks, failed build never reaching the run path, real build+run binary identity, staleness, quickfix, ambiguous executables and library filtering, clean safety incl. refusal paths, clangd args, real CMake configure/build integration). Tool-dependent cases report `skip` with a reason when a binary is absent; temp dirs only, never user projects.
+`nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua` — 45 headless checks (detection incl. headers and case-insensitive extensions, paths with spaces, C/C++ command construction, spawn failures without tracebacks, operation-lock rejection/release incl. internal configure and clean cancellation, failed build never reaching the run path, real C and C++ build+run binary identity, exact debugger binary, target-aware Ninja/link.txt selection with unchanged siblings and unverifiable-artifact refusal, float geometry bounds, quickfix, ambiguous executables and library filtering, clean safety incl. refusal paths, clangd args, real CMake configure/build and multi-target integration). Tool-dependent cases report `skip` with a reason when a binary is absent; temp dirs only, never user projects.
 
 ---
 

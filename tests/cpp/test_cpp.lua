@@ -65,6 +65,32 @@ local function make_executable(path)
 	vim.fn.setfperm(path, "rwxr-xr-x")
 end
 
+local function set_mtime(path, seconds)
+	local ok = vim.uv.fs_utime(path, seconds, seconds)
+	truthy(ok, "failed to set mtime for " .. path)
+end
+
+--- Replace build.run_cmd for one test, always restoring it afterwards.
+local function with_run_cmd(stub, fn)
+	local real = build.run_cmd
+	build.run_cmd = stub
+	local ok, err = pcall(fn)
+	build.run_cmd = real
+	build.building = false
+	if not ok then
+		error(err, 0)
+	end
+end
+
+local function find_exe(candidates, name)
+	for _, exe in ipairs(candidates) do
+		if exe.name == name then
+			return exe
+		end
+	end
+	return nil
+end
+
 --- Close output floats only; the main window must survive.
 local function cleanup_windows()
 	for _, win in ipairs(vim.api.nvim_list_wins()) do
@@ -228,6 +254,176 @@ test("run_cmd reports an invalid cwd instead of raising", function()
 	eq(code, -1)
 end)
 
+-- ── operation lifecycle ────────────────────────────────────────────────────
+
+test("build rejects overlapping build, configure, and clean operations", function()
+	local root = tmpdir("lock-root")
+	writefile(root .. "/CMakeLists.txt", { "project(lock CXX)" })
+	writefile(root .. "/build/CMakeCache.txt", { "# cache" })
+	writefile(root .. "/build/compile_commands.json", { "[]" })
+	local src = root .. "/main.cpp"
+	writefile(src, { "int main(){return 0;}" })
+
+	with_run_cmd(function()
+		return 1 -- leave the job pending; no callback until the test releases it
+	end, function()
+		local pending
+		build.run_cmd = function(_, _, cb)
+			pending = cb
+			return 1
+		end
+
+		local build_done
+		build.cmake_build(root, function(ok)
+			build_done = ok
+		end, { silent_success = true })
+		eq(build.building, true, "build must own the operation slot")
+		truthy(pending, "build job was not started")
+
+		local configure_done, configure_ok = false, "unset"
+		build.cmake_configure(root, function(ok)
+			configure_ok = ok
+			configure_done = true
+		end, { silent_success = true })
+		eq(configure_done, true, "overlapping configure must be rejected synchronously")
+		eq(configure_ok, false)
+		eq(build.building, true, "rejected configure must not release the build's slot")
+
+		local second_build_ok = "unset"
+		build.cmake_build(root, function(ok)
+			second_build_ok = ok
+		end, { silent_success = true })
+		eq(second_build_ok, false, "overlapping build must be rejected")
+
+		local clean_ok = "unset"
+		build.cmake_clean(root, function(ok)
+			clean_ok = ok
+		end, { force = true })
+		eq(clean_ok, false, "clean must be rejected during a build")
+		eq(vim.fn.isdirectory(root .. "/build"), 1, "build dir must survive rejected clean")
+
+		local single_clean_ok = "unset"
+		build.clean_single(src, function(ok)
+			single_clean_ok = ok
+		end)
+		eq(single_clean_ok, false, "single-file clean must be rejected during a build")
+
+		pending(0, {}, {})
+		wait_for(function()
+			return build_done ~= nil
+		end, 5000, "released build")
+		eq(build_done, true)
+		eq(build.building, false, "owner must release the slot on success")
+	end)
+end)
+
+test("internal configure runs under the parent build lock", function()
+	local root = tmpdir("lock-internal")
+	writefile(root .. "/CMakeLists.txt", { "project(lock CXX)" })
+
+	local calls = {}
+	with_run_cmd(function(cmd, _, cb)
+		truthy(build.building, "operation slot must stay held during internal configure")
+		calls[#calls + 1] = table.concat(cmd, " ")
+		cb(0, {}, {})
+		return 1
+	end, function()
+		local done, ok = false, "unset"
+		build.cmake_build(root, function(result)
+			ok = result
+			done = true
+		end, { silent_success = true })
+		wait_for(function()
+			return done
+		end, 5000, "internal configure + build")
+
+		eq(ok, true)
+		eq(build.building, false, "parent build must release the slot")
+		eq(#calls, 2, "configure then build")
+		truthy(calls[1]:find("cmake -S", 1, true), "first command must configure")
+		truthy(calls[2]:find("cmake --build", 1, true), "second command must build")
+	end)
+end)
+
+test("operation slot is released after configure failure and spawn error", function()
+	local root = tmpdir("lock-failure")
+	writefile(root .. "/CMakeLists.txt", { "project(lock CXX)" })
+
+	with_run_cmd(function(_, _, cb)
+		cb(1, {}, { "configure failed" })
+		return 1
+	end, function()
+		local done, ok = false, "unset"
+		build.cmake_configure(root, function(result)
+			ok = result
+			done = true
+		end, { silent_success = true })
+		wait_for(function()
+			return done
+		end, 5000, "failed configure")
+		eq(ok, false)
+		eq(build.building, false, "configure failure must release the slot")
+	end)
+
+	local done, ok = false, "unset"
+	build.cmake_build("/definitely/not/a/real/project-root-xyz", function(result)
+		ok = result
+		done = true
+	end, { silent_success = true })
+	wait_for(function()
+		return done
+	end, 5000, "spawn-error build")
+	cleanup_windows()
+	eq(ok, false)
+	eq(build.building, false, "spawn error must release the slot")
+end)
+
+test("cancelled clean releases the operation slot", function()
+	local root = tmpdir("lock-clean-cancel")
+	writefile(root .. "/CMakeLists.txt", { "project(lock CXX)" })
+	writefile(root .. "/build/junk.txt", { "x" })
+
+	if #vim.api.nvim_list_uis() ~= 0 then
+		skip("cancelled clean releases the operation slot", "interactive UI would prompt")
+		return
+	end
+
+	local done, ok = false, "unset"
+	build.cmake_clean(root, function(result)
+		ok = result
+		done = true
+	end)
+	wait_for(function()
+		return done
+	end, 5000, "cancelled clean")
+	eq(ok, false)
+	eq(build.building, false, "cancelled clean must release the slot")
+	eq(vim.fn.isdirectory(root .. "/build"), 1, "cancelled clean must not delete anything")
+end)
+
+test("single-file spawn error releases the operation slot", function()
+	local dir = tmpdir("lock-single-spawn")
+	local src = dir .. "/main.cpp"
+	writefile(src, { "int main(){return 0;}" })
+
+	local real_find = build.find_compiler_for
+	build.find_compiler_for = function()
+		return "/definitely/not/a/real/compiler-xyz"
+	end
+	local done, binary = false, "unset"
+	build.build_single(src, function(result)
+		binary = result
+		done = true
+	end, { silent_success = true })
+	build.find_compiler_for = real_find
+	wait_for(function()
+		return done
+	end, 5000, "single-file spawn error")
+	cleanup_windows()
+	eq(binary, nil)
+	eq(build.building, false, "spawn error must release the slot")
+end)
+
 -- ── failed build + stale binary prevention ─────────────────────────────────
 
 test("failed build cannot run a stale binary", function()
@@ -240,7 +436,7 @@ test("failed build cannot run a stale binary", function()
 	writefile(src, { "int main( { this is not valid c++" })
 
 	-- simulate a previous successful build
-	build.last = { ok = true, binary = dir .. "/old_binary", linked = true, started = 0 }
+	build.last = { ok = true, binary = dir .. "/old_binary", started = 0 }
 
 	local done = false
 	build.build_single(src, function()
@@ -316,22 +512,239 @@ test("run executes the binary produced by this build", function()
 	eq(got, vim.fn.shellescape(build.last.binary))
 end)
 
-test("staleness check flags an artifact older than a linking build", function()
-	local dir = tmpdir("stale")
-	local bin = dir .. "/app"
-	make_executable(bin)
-	local stat = vim.uv.fs_stat(bin)
-	local mtime = stat.mtime.sec + (stat.mtime.nsec or 0) / 1e9
-	local newer = mtime + 60
-	eq(build.is_stale(bin, { ok = true, linked = true, started = newer }), true)
-	eq(build.is_stale(bin, { ok = true, linked = false, started = newer }), false, "no-op rebuild is not stale")
-	eq(build.is_stale(bin, { ok = false, linked = true, started = newer }), false)
-	eq(build.is_stale(nil, { ok = true, linked = true, started = newer }), false)
+test("C single-file run uses the C driver and exact binary", function()
+	if not build.find_compiler_for("c") then
+		skip("C single-file run uses the C driver and exact binary", "no C compiler installed")
+		return
+	end
+	local dir = tmpdir("run-c")
+	local src = dir .. "/ok.c"
+	writefile(src, { "#include <stdio.h>", "int main(void) { return 0; }" })
+
+	local runner = require("core.levix.runner")
+	local real_exec = runner.exec_cmd
+	local got
+	runner.exec_cmd = function(cmd)
+		got = cmd
+	end
+
+	cleanup_windows()
+	vim.cmd("edit " .. vim.fn.fnameescape(src))
+	cpp.run()
+	local settled = vim.wait(60000, function()
+		return got ~= nil or (not build.building and build.last ~= nil and not build.last.ok)
+	end, 50)
+	runner.exec_cmd = real_exec
+	cleanup_windows()
+
+	truthy(settled, "C build+run did not settle")
+	truthy(got, "runner.exec_cmd was not called")
+	eq(build.last.ok, true)
+	eq(got, vim.fn.shellescape(build.last.binary))
+	eq(vim.fn.fnamemodify(build.last.binary, ":t"), "ok")
 end)
 
-test("link steps are detected in build output", function()
-	truthy(build.output_linked({ "[2/2] Linking CXX executable app" }))
-	eq(build.output_linked({ "[1/1] Building CXX object main.cpp.o" }), false)
+test("debug receives the exact single-file binary produced by the build", function()
+	if not build.find_compiler() then
+		skip("debug receives the exact single-file binary produced by the build", "no C++ compiler installed")
+		return
+	end
+	local dir = tmpdir("debug-single")
+	local src = dir .. "/dbg.cpp"
+	writefile(src, { "int main() { return 0; }" })
+
+	local debug = require("core.levix.cpp.debug")
+	local real_launch = debug.launch
+	local got_binary, got_cwd
+	debug.launch = function(binary, cwd)
+		got_binary = binary
+		got_cwd = cwd
+		return true
+	end
+
+	cleanup_windows()
+	vim.cmd("edit " .. vim.fn.fnameescape(src))
+	cpp.debug()
+	local settled = vim.wait(60000, function()
+		return got_binary ~= nil or (not build.building and build.last ~= nil and not build.last.ok)
+	end, 50)
+	debug.launch = real_launch
+	cleanup_windows()
+
+	truthy(settled, "build+debug did not settle")
+	truthy(got_binary, "debug.launch was not called")
+	eq(got_binary, build.last.binary)
+	eq(got_cwd, dir)
+	truthy(got_binary:find(build.cache_dir(src), 1, true) == 1, "debug must use the cache binary")
+end)
+
+-- ── executable selection / provenance ──────────────────────────────────────
+
+test("ninja target metadata verifies unchanged and newly linked siblings", function()
+	local dir = tmpdir("targets-ninja")
+	local old_bin = dir .. "/sibling"
+	local new_bin = dir .. "/app"
+	make_executable(old_bin)
+	make_executable(new_bin)
+	set_mtime(old_bin, 1000)
+	set_mtime(new_bin, 2000)
+	writefile(dir .. "/build.ninja", {
+		"rule CXX_EXECUTABLE_LINKER__app_Debug",
+		"  command = c++ -o app main.o",
+		"build app: CXX_EXECUTABLE_LINKER__app_Debug CMakeFiles/app.dir/main.cpp.o",
+		"build sibling: CXX_EXECUTABLE_LINKER__sibling_Debug CMakeFiles/sibling.dir/sibling.cpp.o",
+		"build libfoo.so: CXX_SHARED_LIBRARY_LINKER__foo_Debug CMakeFiles/foo.dir/foo.cpp.o",
+	})
+
+	local declared = build.find_target_executables(dir)
+	eq(#declared, 2, "only executable linker edges are declared")
+	truthy(vim.tbl_contains(declared, vim.fs.normalize(new_bin)))
+	truthy(vim.tbl_contains(declared, vim.fs.normalize(old_bin)))
+
+	local selection = build.resolve_executables(dir, { ok = true, started = 1500 })
+	eq(selection.verified, true)
+	eq(selection.target_aware, true)
+	eq(#selection.candidates, 2)
+
+	local old = find_exe(selection.candidates, "sibling")
+	local new = find_exe(selection.candidates, "app")
+	truthy(old and new, "both targets must be offered")
+	eq(old.verified, true)
+	eq(new.verified, true)
+	eq(old.unchanged, true, "unchanged sibling stays selectable")
+	eq(new.unchanged, false, "newly linked target is marked changed")
+end)
+
+test("makefile link.txt target metadata is parsed", function()
+	local dir = tmpdir("targets-make")
+	local bin = dir .. "/tool"
+	make_executable(bin)
+	set_mtime(bin, 1000)
+	writefile(dir .. "/CMakeFiles/tool.dir/link.txt", {
+		'/usr/bin/c++ -g CMakeFiles/tool.dir/main.cpp.o -o "tool"',
+	})
+	local declared, reason = build.find_target_executables(dir)
+	eq(reason, nil)
+	eq(#declared, 1)
+	eq(declared[1], vim.fs.normalize(bin))
+
+	local selection = build.resolve_executables(dir, { ok = true, started = 5000 })
+	eq(#selection.candidates, 1)
+	eq(selection.target_aware, true)
+	eq(selection.candidates[1].unchanged, true)
+end)
+
+test("failed build never offers executable candidates", function()
+	local dir = tmpdir("targets-failed")
+	make_executable(dir .. "/app")
+	writefile(dir .. "/build.ninja", {
+		"build app: CXX_EXECUTABLE_LINKER__app_Debug CMakeFiles/app.dir/main.cpp.o",
+	})
+
+	local selection = build.resolve_executables(dir, { ok = false, started = 0 })
+	eq(#selection.candidates, 0)
+	eq(selection.verified, false)
+	truthy(selection.reason, "failure must be explained")
+end)
+
+test("unverifiable artifacts are refused without target metadata", function()
+	local dir = tmpdir("targets-unverified")
+	local bin = dir .. "/leftover"
+	make_executable(bin)
+	set_mtime(bin, 1000)
+
+	local selection = build.resolve_executables(dir, { ok = true, started = 2000 })
+	eq(#selection.candidates, 0, "older artifact must not be auto-selected")
+	eq(selection.verified, false)
+	eq(selection.target_aware, false)
+	truthy(selection.reason:find("cannot verify", 1, true))
+
+	-- A file actually modified after build start is verifiable even without
+	-- generator metadata (mtime is the only evidence available).
+	set_mtime(bin, 3000)
+	local touched = build.resolve_executables(dir, { ok = true, started = 2000 })
+	eq(#touched.candidates, 1)
+	eq(touched.verified, true)
+	eq(touched.candidates[1].path, vim.fs.normalize(bin))
+	eq(touched.target_aware, false)
+end)
+
+test("untouched non-target artifacts are excluded from selection", function()
+	local dir = tmpdir("targets-mixed")
+	local target = dir .. "/app"
+	local leftover = dir .. "/leftover"
+	make_executable(target)
+	make_executable(leftover)
+	set_mtime(target, 1000)
+	set_mtime(leftover, 900)
+	writefile(dir .. "/build.ninja", {
+		"build app: CXX_EXECUTABLE_LINKER__app_Debug CMakeFiles/app.dir/main.cpp.o",
+	})
+
+	local selection = build.resolve_executables(dir, { ok = true, started = 2000 })
+	eq(#selection.candidates, 1, "only the declared target is offered")
+	eq(selection.candidates[1].name, "app")
+	eq(selection.skipped, 1)
+end)
+
+-- ── output float geometry ──────────────────────────────────────────────────
+
+test("output geometry always fits inside editor dimensions", function()
+	local cases = {
+		{ columns = 200, lines = 60, count = 100 },
+		{ columns = 80, lines = 24, count = 5 },
+		{ columns = 50, lines = 10, count = 100 },
+		{ columns = 12, lines = 5, count = 20 },
+		{ columns = 12, lines = 3, count = 20 },
+		{ columns = 1, lines = 1, count = 1 },
+	}
+	for _, case in ipairs(cases) do
+		local geo = build.output_geometry(case.columns, case.lines, case.count)
+		local total_width = geo.width + geo.border
+		local total_height = geo.height + geo.border
+		local label = string.format("%dx%d/%d", case.columns, case.lines, case.count)
+		truthy(geo.width >= 1, label .. ": width must be positive")
+		truthy(geo.height >= 1, label .. ": height must be positive")
+		truthy(total_width <= case.columns, label .. ": width exceeds editor")
+		truthy(total_height <= case.lines, label .. ": height exceeds editor")
+		truthy(geo.row >= 0 and geo.row + total_height <= case.lines, label .. ": row out of bounds")
+		truthy(geo.col >= 0 and geo.col + total_width <= case.columns, label .. ": col out of bounds")
+	end
+
+	local large = build.output_geometry(200, 60, 100)
+	eq(large.width, 120, "style cap must stay")
+	eq(large.height, 30, "style cap must stay")
+	eq(large.border, 2, "normal screens keep the rounded border")
+
+	local tiny = build.output_geometry(12, 3, 20)
+	eq(tiny.border, 0, "tiny screens fall back to borderless")
+	eq(tiny.width, 12)
+	eq(tiny.height, 3)
+end)
+
+test("show_output float stays within the real editor size", function()
+	local columns, lines = vim.o.columns, vim.o.lines
+	local win = build.show_output("Bounds", { "a", "b" })
+	local cfg = vim.api.nvim_win_get_config(win)
+	local border = (type(cfg.border) == "table" and #cfg.border > 0) and 2 or 0
+	truthy(cfg.width + border <= columns, "float width exceeds editor")
+	truthy(cfg.height + border <= lines, "float height exceeds editor")
+	truthy(cfg.row >= 0 and cfg.col >= 0, "float origin must stay on screen")
+	truthy(cfg.row + cfg.height + border <= lines, "float bottom exceeds editor")
+	truthy(cfg.col + cfg.width + border <= columns, "float right edge exceeds editor")
+	vim.api.nvim_win_close(win, true)
+
+	-- 12x3 is the smallest headless editor Neovim accepts; exercise the
+	-- borderless fallback with a real window as well.
+	vim.o.columns, vim.o.lines = 12, 3
+	local tiny_win = build.show_output("Tiny", { "one", "two" })
+	local tiny = vim.api.nvim_win_get_config(tiny_win)
+	local tiny_border = (type(tiny.border) == "table" and #tiny.border > 0) and 2 or 0
+	truthy(tiny.width + tiny_border <= 12, "tiny float width exceeds editor")
+	truthy(tiny.height + tiny_border <= 3, "tiny float height exceeds editor")
+	eq(tiny_border, 0, "tiny editor must use the borderless fallback")
+	vim.api.nvim_win_close(tiny_win, true)
+	vim.o.columns, vim.o.lines = columns, lines
 end)
 
 -- ── diagnostics / quickfix ─────────────────────────────────────────────────
@@ -390,9 +803,17 @@ test("executable discovery ignores libraries and fetched deps", function()
 	make_executable(dir .. "/_deps/googletest-build/test")
 	writefile(dir .. "/libbar.a", { "" })
 	writefile(dir .. "/main.o", { "" })
+	writefile(dir .. "/build.ninja", {
+		"build app: CXX_EXECUTABLE_LINKER__app_Debug CMakeFiles/app.dir/main.cpp.o",
+		"build _deps/googletest-build/test: CXX_EXECUTABLE_LINKER__test_Debug _deps/test.o",
+	})
 	local exes = build.find_executables(dir)
 	eq(#exes, 1, "only the real target should be reported")
 	eq(exes[1].name, "app")
+
+	local selection = build.resolve_executables(dir, { ok = true, started = 0 })
+	eq(#selection.candidates, 1, "fetched dependency executables must not be offered")
+	eq(selection.candidates[1].name, "app")
 end)
 
 -- ── safe clean ─────────────────────────────────────────────────────────────
@@ -431,6 +852,7 @@ test("cmake clean removes only <root>/build", function()
 	eq(ok, true)
 	eq(vim.fn.isdirectory(root .. "/build"), 0, "build dir must be removed")
 	eq(vim.fn.filereadable(root .. "/keep.txt"), 1, "sibling files must survive")
+	eq(build.building, false, "clean must release the operation slot")
 end)
 
 test("cmake clean refuses roots without CMakeLists.txt", function()
@@ -469,6 +891,7 @@ test("clean_single removes only the cache dir", function()
 	eq(ok, true)
 	eq(vim.fn.isdirectory(cache), 0)
 	eq(vim.fn.filereadable(src), 1, "source must survive")
+	eq(build.building, false, "clean_single must release the operation slot")
 end)
 
 -- ── clangd ─────────────────────────────────────────────────────────────────
@@ -535,7 +958,102 @@ test("cmake configure + build + executable discovery", function()
 	eq(#exes, 1, "exactly one executable expected")
 	eq(exes[1].name, "hello")
 	truthy(vim.fn.filereadable(dir .. "/build/compile_commands.json") == 1, "compile_commands.json missing")
-	eq(build.is_stale(exes[1].path, build.last), false, "freshly built binary must not be stale")
+
+	local selection = build.resolve_executables(dir .. "/build", build.last)
+	eq(#selection.candidates, 1, "one verified executable expected")
+	eq(selection.candidates[1].name, "hello")
+	eq(selection.candidates[1].verified, true)
+	eq(selection.target_aware, true, "CMake generator metadata must be used")
+end)
+
+test("cmake multi-target keeps an unchanged sibling and debugs the exact target", function()
+	if vim.fn.executable("cmake") == 0 then
+		skip("cmake multi-target keeps an unchanged sibling and debugs the exact target", "cmake not installed")
+		return
+	end
+	if not build.find_compiler() then
+		skip("cmake multi-target keeps an unchanged sibling and debugs the exact target", "no C++ compiler installed")
+		return
+	end
+	local dir = tmpdir("cmake-multi")
+	writefile(dir .. "/CMakeLists.txt", {
+		"cmake_minimum_required(VERSION 3.16)",
+		"project(levix_multi CXX)",
+		"add_executable(alpha alpha.cpp)",
+		"add_executable(beta beta.cpp)",
+	})
+	local alpha_src = dir .. "/alpha.cpp"
+	local beta_src = dir .. "/beta.cpp"
+	writefile(alpha_src, { "int main() { return 0; }" })
+	writefile(beta_src, { "int main() { return 0; }" })
+
+	local function cmake_build()
+		local done, ok = false, "unset"
+		build.cmake_build(dir, function(result)
+			ok = result
+			done = true
+		end, { silent_success = true })
+		wait_for(function()
+			return done
+		end, 120000, "multi-target cmake build")
+		eq(ok, true, "cmake build should succeed")
+		eq(build.building, false, "build guard must be released")
+	end
+
+	cmake_build()
+	local build_dir = dir .. "/build"
+	local beta_bin = build_dir .. "/beta"
+	truthy(vim.fn.executable(beta_bin) == 1, "beta target missing")
+
+	-- Relink alpha only; beta must remain an older but still valid target.
+	writefile(alpha_src, { "int main() { return 1; }" })
+	cmake_build()
+
+	local selection = build.resolve_executables(build_dir, build.last)
+	eq(selection.target_aware, true)
+	eq(#selection.candidates, 2, "both declared targets must remain selectable")
+	local alpha = find_exe(selection.candidates, "alpha")
+	local beta = find_exe(selection.candidates, "beta")
+	truthy(alpha and beta, "both targets must be offered")
+	eq(alpha.verified, true)
+	eq(beta.verified, true)
+	eq(beta.unchanged, true, "unchanged sibling must stay valid")
+	eq(alpha.unchanged, false, "relinked target must be marked changed")
+
+	local debug = require("core.levix.cpp.debug")
+	local real_launch = debug.launch
+	local real_select = vim.ui.select
+	local got_binary, got_cwd
+	debug.launch = function(binary, cwd)
+		got_binary = binary
+		got_cwd = cwd
+		return true
+	end
+	vim.ui.select = function(items, _, on_choice)
+		for _, item in ipairs(items) do
+			if item.name == "alpha" then
+				on_choice(item)
+				return
+			end
+		end
+		on_choice(nil)
+	end
+
+	cleanup_windows()
+	vim.cmd("edit " .. vim.fn.fnameescape(alpha_src))
+	cpp.debug()
+	local settled = vim.wait(120000, function()
+		return got_binary ~= nil or (not build.building and build.last ~= nil and not build.last.ok)
+	end, 50)
+	debug.launch = real_launch
+	vim.ui.select = real_select
+	cleanup_windows()
+
+	truthy(settled, "build+debug did not settle")
+	truthy(got_binary, "debug.launch was not called")
+	eq(got_binary, vim.fs.normalize(alpha.path), "debugger must receive the picked target")
+	eq(got_cwd, dir)
+	eq(vim.fn.fnamemodify(got_binary, ":t"), "alpha")
 end)
 
 -- ── summary ────────────────────────────────────────────────────────────────

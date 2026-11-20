@@ -1,6 +1,6 @@
 -- LeVIX C++ — debug integration
--- Launches the existing codelldb DAP adapter against the binary produced by
--- the build operation. No manual executable path prompt.
+-- Launches the existing codelldb DAP adapter against the verified executable
+-- selected after a successful build. No manual executable path prompt.
 
 local M = {}
 
@@ -9,7 +9,7 @@ local function notify(msg, level, title)
 end
 
 --- Debug a specific binary with codelldb (adapter configured in debugger.lua).
----@param binary string path to the freshly built executable
+---@param binary string path to the verified executable selected after a build
 ---@param cwd string working directory for the debug session
 ---@return boolean started
 function M.launch(binary, cwd)
