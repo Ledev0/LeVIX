@@ -714,12 +714,12 @@ function M.find_target_executables(build_dir)
 		return false
 	end
 
-	local function add(path)
+	local function add(path, base)
 		if not path or path == "" then
 			return
 		end
 		if path:sub(1, 1) ~= "/" then
-			path = root .. "/" .. path
+			path = (base or root) .. "/" .. path
 		end
 		path = vim.fs.normalize(path)
 		local name = vim.fn.fnamemodify(path, ":t")
@@ -740,13 +740,16 @@ function M.find_target_executables(build_dir)
 	end
 
 	local function scan_link_txt(path)
+		-- Makefile link commands run in the target's binary dir, so a relative
+		-- -o is relative to <bindir>/CMakeFiles/<target>.dir/link.txt's bindir.
+		local bindir = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(path)))
 		for _, line in ipairs(vim.fn.readfile(path)) do
 			local args = split_command(line)
 			for i = 1, #args - 1 do
 				if args[i] == "-o" then
-					add(args[i + 1])
+					add(args[i + 1], bindir)
 				elseif args[i]:match("^%-o.+") then
-					add(args[i]:sub(3))
+					add(args[i]:sub(3), bindir)
 				end
 			end
 		end

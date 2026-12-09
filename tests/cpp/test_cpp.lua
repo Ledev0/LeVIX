@@ -1056,6 +1056,132 @@ test("cmake multi-target keeps an unchanged sibling and debugs the exact target"
 	eq(vim.fn.fnamemodify(got_binary, ":t"), "alpha")
 end)
 
+-- ── CMake generator target paths ───────────────────────────────────────────
+
+local function cmake_subdirectory_project(name)
+	local dir = tmpdir(name)
+	writefile(dir .. "/CMakeLists.txt", {
+		"cmake_minimum_required(VERSION 3.16)",
+		"project(levix_subdir CXX)",
+		"add_executable(top main.cpp)",
+		"add_subdirectory(src)",
+	})
+	writefile(dir .. "/main.cpp", { "int main() { return 0; }" })
+	writefile(dir .. "/src/CMakeLists.txt", { "add_executable(sub sub.cpp)" })
+	writefile(dir .. "/src/sub.cpp", { "int main() { return 0; }" })
+	return dir
+end
+
+local function cmake_configure_generator(generator, dir)
+	local output = vim.fn.system({
+		"cmake",
+		"-S",
+		dir,
+		"-B",
+		dir .. "/build",
+		"-G",
+		generator,
+		"-DCMAKE_BUILD_TYPE=Debug",
+		"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+	})
+	eq(vim.v.shell_error, 0, "cmake configure failed: " .. tostring(output))
+end
+
+local function build_configured_cmake(dir, label)
+	local done, ok = false, "unset"
+	build.cmake_build(dir, function(result)
+		ok = result
+		done = true
+	end, { silent_success = true })
+	wait_for(function()
+		return done
+	end, 120000, label)
+	cleanup_windows()
+	eq(ok, true, label .. " should succeed")
+	eq(build.building, false, "build guard must be released")
+end
+
+test("makefile subdirectory target resolves against its own binary dir", function()
+	local name = "makefile subdirectory target resolves against its own binary dir"
+	if vim.fn.executable("cmake") == 0 then
+		skip(name, "cmake not installed")
+		return
+	end
+	if vim.fn.executable("make") == 0 then
+		skip(name, "make not installed")
+		return
+	end
+	if not build.find_compiler() then
+		skip(name, "no C++ compiler installed")
+		return
+	end
+
+	local dir = cmake_subdirectory_project("cmake-make-sub")
+	cmake_configure_generator("Unix Makefiles", dir)
+	build_configured_cmake(dir, "makefile subdirectory build")
+
+	local build_dir = dir .. "/build"
+	local sub = build_dir .. "/src/sub"
+	truthy(vim.fn.executable(build_dir .. "/top") == 1, "top target missing")
+	truthy(vim.fn.executable(sub) == 1, "subdirectory target missing at " .. sub)
+
+	local declared = build.find_target_executables(build_dir)
+	truthy(vim.tbl_contains(declared, vim.fs.normalize(sub)), "link.txt must declare " .. sub)
+	eq(
+		vim.tbl_contains(declared, vim.fs.normalize(build_dir .. "/sub")),
+		false,
+		"link.txt must not declare the nonexistent build-root path"
+	)
+
+	set_mtime(sub, 1000)
+	local selection = build.resolve_executables(build_dir, build.last)
+	eq(selection.target_aware, true)
+	local sub_exe = find_exe(selection.candidates, "sub")
+	truthy(sub_exe, "unchanged subdirectory target must remain selectable")
+	eq(sub_exe.path, vim.fs.normalize(sub))
+	eq(sub_exe.unchanged, true, "subdirectory target must be marked unchanged")
+end)
+
+test("ninja subdirectory target stays relative to the build root", function()
+	local name = "ninja subdirectory target stays relative to the build root"
+	if vim.fn.executable("cmake") == 0 then
+		skip(name, "cmake not installed")
+		return
+	end
+	if vim.fn.executable("ninja") == 0 then
+		skip(name, "ninja not installed")
+		return
+	end
+	if not build.find_compiler() then
+		skip(name, "no C++ compiler installed")
+		return
+	end
+
+	local dir = cmake_subdirectory_project("cmake-ninja-sub")
+	cmake_configure_generator("Ninja", dir)
+	build_configured_cmake(dir, "ninja subdirectory build")
+
+	local build_dir = dir .. "/build"
+	local sub = build_dir .. "/src/sub"
+	truthy(vim.fn.executable(sub) == 1, "subdirectory target missing at " .. sub)
+
+	local declared = build.find_target_executables(build_dir)
+	truthy(vim.tbl_contains(declared, vim.fs.normalize(sub)), "Ninja must declare " .. sub)
+	eq(
+		vim.tbl_contains(declared, vim.fs.normalize(build_dir .. "/sub")),
+		false,
+		"Ninja must not declare the nonexistent build-root path"
+	)
+
+	set_mtime(sub, 1000)
+	local selection = build.resolve_executables(build_dir, build.last)
+	eq(selection.target_aware, true)
+	local sub_exe = find_exe(selection.candidates, "sub")
+	truthy(sub_exe, "unchanged subdirectory target must remain selectable")
+	eq(sub_exe.path, vim.fs.normalize(sub))
+	eq(sub_exe.unchanged, true, "subdirectory target must be marked unchanged")
+end)
+
 -- ── summary ────────────────────────────────────────────────────────────────
 
 cleanup_windows()
