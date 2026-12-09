@@ -924,6 +924,16 @@ function M.cmake_clean(root, on_done, opts)
 		finish(true)
 		return
 	end
+	if vim.fn.filereadable(build_dir .. "/CMakeCache.txt") == 0 then
+		notify(
+			"refusing to clean: "
+				.. build_dir
+				.. " has no CMakeCache.txt (not a CMake build directory)",
+			vim.log.levels.ERROR
+		)
+		finish(false)
+		return
+	end
 
 	if not opts.force then
 		if #vim.api.nvim_list_uis() == 0 then

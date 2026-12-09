@@ -381,6 +381,7 @@ end)
 test("cancelled clean releases the operation slot", function()
 	local root = tmpdir("lock-clean-cancel")
 	writefile(root .. "/CMakeLists.txt", { "project(lock CXX)" })
+	writefile(root .. "/build/CMakeCache.txt", { "# cache" })
 	writefile(root .. "/build/junk.txt", { "x" })
 
 	if #vim.api.nvim_list_uis() ~= 0 then
@@ -837,6 +838,7 @@ end)
 test("cmake clean removes only <root>/build", function()
 	local root = tmpdir("clean-root")
 	writefile(root .. "/CMakeLists.txt", { "project(x CXX)" })
+	writefile(root .. "/build/CMakeCache.txt", { "# cache" })
 	writefile(root .. "/build/junk.txt", { "x" })
 	writefile(root .. "/keep.txt", { "keep" })
 
@@ -853,6 +855,53 @@ test("cmake clean removes only <root>/build", function()
 	eq(vim.fn.isdirectory(root .. "/build"), 0, "build dir must be removed")
 	eq(vim.fn.filereadable(root .. "/keep.txt"), 1, "sibling files must survive")
 	eq(build.building, false, "clean must release the operation slot")
+end)
+
+test("cmake clean requires CMakeCache.txt and releases the lock", function()
+	local root = tmpdir("clean-no-cache")
+	writefile(root .. "/CMakeLists.txt", { "project(x CXX)" })
+	writefile(root .. "/build/junk.txt", { "x" })
+
+	local done, ok = false, "unset"
+	build.cmake_clean(root, function(result)
+		ok = result
+		done = true
+	end, { force = true })
+	wait_for(function()
+		return done
+	end, 5000, "clean without cache")
+
+	eq(ok, false, "clean must refuse a build dir without CMakeCache.txt")
+	eq(vim.fn.isdirectory(root .. "/build"), 1, "unvalidated build dir must be preserved")
+	eq(build.building, false, "refused clean must release the operation slot")
+
+	-- The next operation must acquire the slot and clean the now-validated dir.
+	writefile(root .. "/build/CMakeCache.txt", { "# cache" })
+	done, ok = false, "unset"
+	build.cmake_clean(root, function(result)
+		ok = result
+		done = true
+	end, { force = true })
+	wait_for(function()
+		return done
+	end, 5000, "clean with cache")
+
+	eq(ok, true)
+	eq(vim.fn.isdirectory(root .. "/build"), 0, "validated build dir must be removed")
+	eq(build.building, false, "successful clean must release the operation slot")
+
+	-- A no-op clean still acquires the released slot.
+	done, ok = false, "unset"
+	build.cmake_clean(root, function(result)
+		ok = result
+		done = true
+	end, { force = true })
+	wait_for(function()
+		return done
+	end, 5000, "no-op clean")
+
+	eq(ok, true, "a following clean must not report already running")
+	eq(build.building, false)
 end)
 
 test("cmake clean refuses roots without CMakeLists.txt", function()
