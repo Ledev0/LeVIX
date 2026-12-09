@@ -1231,6 +1231,69 @@ test("ninja subdirectory target stays relative to the build root", function()
 	eq(sub_exe.unchanged, true, "subdirectory target must be marked unchanged")
 end)
 
+test("makefile runtime output dir resolves top-level and subdirectory targets", function()
+	local name = "makefile runtime output dir resolves top-level and subdirectory targets"
+	if vim.fn.executable("cmake") == 0 then
+		skip(name, "cmake not installed")
+		return
+	end
+	if vim.fn.executable("make") == 0 then
+		skip(name, "make not installed")
+		return
+	end
+	if not build.find_compiler() then
+		skip(name, "no C++ compiler installed")
+		return
+	end
+
+	local dir = tmpdir("cmake-make-runtime-out")
+	writefile(dir .. "/CMakeLists.txt", {
+		"cmake_minimum_required(VERSION 3.16)",
+		"project(levix_runtime_out CXX)",
+		"set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)",
+		"add_executable(top main.cpp)",
+		"add_subdirectory(src)",
+	})
+	writefile(dir .. "/main.cpp", { "int main() { return 0; }" })
+	writefile(dir .. "/src/CMakeLists.txt", { "add_executable(sub sub.cpp)" })
+	writefile(dir .. "/src/sub.cpp", { "int main() { return 0; }" })
+
+	cmake_configure_generator("Unix Makefiles", dir)
+	build_configured_cmake(dir, "makefile runtime-output build")
+
+	local build_dir = dir .. "/build"
+	local top = vim.fs.normalize(build_dir .. "/bin/top")
+	local sub = vim.fs.normalize(build_dir .. "/bin/sub")
+	truthy(vim.fn.executable(top) == 1, "top target missing at " .. top)
+	truthy(vim.fn.executable(sub) == 1, "subdirectory target missing at " .. sub)
+
+	local declared = build.find_target_executables(build_dir)
+	eq(#declared, 2, "exactly the two runtime-output targets must be declared")
+	truthy(vim.tbl_contains(declared, top), "declared targets must contain " .. top)
+	truthy(vim.tbl_contains(declared, sub), "declared targets must contain " .. sub)
+	truthy(
+		not vim.tbl_contains(declared, vim.fs.normalize(dir .. "/bin/sub")),
+		"must not resolve outside the build dir"
+	)
+	for _, path in ipairs(declared) do
+		eq(path:find("..", 1, true), nil, "declared paths must be normalized (no ..): " .. path)
+	end
+
+	-- No-op rebuild: both binaries predate this build and stay selectable.
+	build_configured_cmake(dir, "makefile runtime-output no-op rebuild")
+	local selection = build.resolve_executables(build_dir, build.last)
+	eq(selection.target_aware, true)
+	eq(selection.verified, true)
+	eq(#selection.candidates, 2, "both unchanged runtime-output targets must be offered")
+	local top_exe = find_exe(selection.candidates, "top")
+	local sub_exe = find_exe(selection.candidates, "sub")
+	truthy(top_exe and sub_exe, "top and sub must both be offered")
+	eq(top_exe.path, top)
+	eq(sub_exe.path, sub)
+	eq(top_exe.unchanged, true, "top must be marked unchanged")
+	eq(sub_exe.unchanged, true, "sub must be marked unchanged")
+end)
+
 -- ── summary ────────────────────────────────────────────────────────────────
 
 cleanup_windows()
