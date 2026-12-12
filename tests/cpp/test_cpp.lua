@@ -785,6 +785,78 @@ test("diagnostics resolve relative filenames against the build cwd", function()
 	eq(items[1].filename, dir .. "/main.cpp")
 end)
 
+test("linker diagnostics without severity become deduplicated errors", function()
+	local dir = tmpdir("diag-link")
+	writefile(dir .. "/main.cpp", { "int main(){}" })
+	local line = "main.cpp:2:(.text+0x5): undefined reference to `missing()'"
+	local items = build.parse_diagnostics({ line, line }, dir)
+	eq(#items, 1, "repeated linker diagnostics must be deduplicated")
+	eq(items[1].type, "E")
+	eq(items[1].filename, dir .. "/main.cpp")
+	eq(items[1].lnum, 2)
+	eq(items[1].col, 1)
+	truthy(items[1].text:find("undefined reference", 1, true))
+end)
+
+test("real failing link reports an undefined-reference error", function()
+	if vim.fn.executable("cmake") == 0 then
+		skip("real failing link reports an undefined-reference error", "cmake not installed")
+		return
+	end
+	if not build.find_compiler() then
+		skip("real failing link reports an undefined-reference error", "no C++ compiler installed")
+		return
+	end
+
+	local dir = tmpdir("link-fail")
+	writefile(dir .. "/CMakeLists.txt", {
+		"cmake_minimum_required(VERSION 3.16)",
+		"project(levix_link_fail CXX)",
+		"add_executable(app main.cpp)",
+	})
+	writefile(dir .. "/main.cpp", {
+		"int missing_function();",
+		"int main() { return missing_function(); }",
+	})
+
+	local real_set_quickfix = build.set_quickfix
+	local captured
+	build.set_quickfix = function(items)
+		captured = items
+		return #items
+	end
+	local started, start_err = pcall(build.cmake_build, dir, function() end, { silent_success = true })
+	if not started then
+		build.set_quickfix = real_set_quickfix
+		build.building = false
+		error(start_err, 0)
+	end
+	local waited, wait_err = pcall(wait_for, function()
+		return not build.building and build.last and build.last.ok == false
+	end, 120000, "failing link build")
+	build.set_quickfix = real_set_quickfix
+	if not waited then
+		build.building = false
+		error(wait_err, 0)
+	end
+	cleanup_windows()
+
+	truthy(captured, "set_quickfix must receive the link diagnostics")
+	local found
+	for _, item in ipairs(captured) do
+		if
+			item.type == "E"
+			and item.filename:match("main%.cpp$")
+			and item.text:find("undefined reference", 1, true)
+		then
+			found = item
+			break
+		end
+	end
+	truthy(found, "real linker error must be captured as a type E quickfix item")
+	truthy(found.lnum and found.lnum >= 1, "linker error must carry a line number")
+end)
+
 test("set_quickfix clears previous errors on success", function()
 	build.set_quickfix({ { filename = "a.cpp", lnum = 1, col = 1, text = "x", type = "E" } })
 	eq(#vim.fn.getqflist(), 1)

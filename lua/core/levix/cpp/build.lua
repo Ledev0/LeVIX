@@ -180,6 +180,16 @@ function M.parse_diagnostics(lines, cwd)
 		if not file then
 			file, lnum, sev, msg = line:match("^(.-):(%d+): (%a+[%w ]-): (.*)$")
 		end
+		if not file then
+			-- Linker diagnostics often omit a severity: "file:line: message".
+			-- ld may also omit the space: "file:line:(.text+0x5): ...".
+			file, lnum, msg = line:match("^(.-):(%d+):%s*(.*)$")
+			if file and file ~= "" and msg and msg ~= "" then
+				sev = "error"
+			else
+				file, msg = nil, nil
+			end
+		end
 		if file and msg and sev then
 			file = M.resolve_filename(file, cwd)
 			local key = table.concat({ file, lnum, col or "", sev, msg }, "|")
