@@ -1294,6 +1294,86 @@ test("makefile runtime output dir resolves top-level and subdirectory targets", 
 	eq(sub_exe.unchanged, true, "sub must be marked unchanged")
 end)
 
+local function cmake_nested_project(name, depth)
+	local dir = tmpdir(name)
+	writefile(dir .. "/CMakeLists.txt", {
+		"cmake_minimum_required(VERSION 3.16)",
+		"project(levix_nested CXX)",
+		"add_executable(top main.cpp)",
+		"add_subdirectory(level1)",
+	})
+	writefile(dir .. "/main.cpp", { "int main() { return 0; }" })
+
+	local levels = {}
+	for level = 1, depth do
+		levels[#levels + 1] = "level" .. level
+		local subdir = dir .. "/" .. table.concat(levels, "/")
+		if level == depth then
+			writefile(subdir .. "/CMakeLists.txt", { "add_executable(deep deep.cpp)" })
+			writefile(subdir .. "/deep.cpp", { "int main() { return 0; }" })
+		else
+			writefile(subdir .. "/CMakeLists.txt", { "add_subdirectory(level" .. (level + 1) .. ")" })
+		end
+	end
+
+	return {
+		root = dir,
+		top = vim.fs.normalize(dir .. "/build/top"),
+		deep = vim.fs.normalize(dir .. "/build/" .. table.concat(levels, "/") .. "/deep"),
+	}
+end
+
+test("nested CMake targets resolve at levels 2, 4 and 6 for both generators", function()
+	local name = "nested CMake targets resolve at levels 2, 4 and 6 for both generators"
+	for _, tool in ipairs({ "cmake", "ninja", "make" }) do
+		if vim.fn.executable(tool) == 0 then
+			skip(name, tool .. " not installed")
+			return
+		end
+	end
+	if not build.find_compiler() then
+		skip(name, "no C++ compiler installed")
+		return
+	end
+
+	for _, generator in ipairs({ "Ninja", "Unix Makefiles" }) do
+		for _, depth in ipairs({ 2, 4, 6 }) do
+			local label = string.format("%s depth %d", generator, depth)
+			local project = cmake_nested_project("cmake-nested-" .. depth, depth)
+			cmake_configure_generator(generator, project.root)
+			build_configured_cmake(project.root, label .. " first build")
+
+			local build_dir = project.root .. "/build"
+			truthy(vim.fn.executable(project.top) == 1, label .. ": top target missing at " .. project.top)
+			truthy(vim.fn.executable(project.deep) == 1, label .. ": deep target missing at " .. project.deep)
+
+			local declared = build.find_target_executables(build_dir)
+			truthy(vim.tbl_contains(declared, project.top), label .. ": top target not declared")
+			truthy(vim.tbl_contains(declared, project.deep), label .. ": deep target not declared")
+
+			local selection = build.resolve_executables(build_dir, build.last)
+			eq(selection.target_aware, true, label)
+			eq(#selection.candidates, 2, label .. ": both targets must be offered")
+			local top = find_exe(selection.candidates, "top")
+			local deep = find_exe(selection.candidates, "deep")
+			truthy(top and deep, label .. ": top and deep must both be selectable")
+			eq(top.path, project.top)
+			eq(deep.path, project.deep)
+
+			-- No-op rebuild: both binaries predate the build and stay selectable.
+			build_configured_cmake(project.root, label .. " no-op rebuild")
+			selection = build.resolve_executables(build_dir, build.last)
+			eq(selection.target_aware, true, label .. " (no-op)")
+			eq(#selection.candidates, 2, label .. ": both targets must survive a no-op rebuild")
+			top = find_exe(selection.candidates, "top")
+			deep = find_exe(selection.candidates, "deep")
+			truthy(top and deep, label .. ": top and deep must both survive a no-op rebuild")
+			eq(top.unchanged, true, label .. ": top must be marked unchanged")
+			eq(deep.unchanged, true, label .. ": deep must be marked unchanged")
+		end
+	end
+end)
+
 -- ── summary ────────────────────────────────────────────────────────────────
 
 cleanup_windows()

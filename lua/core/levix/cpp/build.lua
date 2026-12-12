@@ -755,10 +755,18 @@ function M.find_target_executables(build_dir)
 		end
 	end
 
-	local function walk(dir, depth)
-		if depth > 5 then
+	-- link.txt lives at <bindir>/CMakeFiles/<target>.dir/link.txt. Walk the
+	-- build tree without a depth limit, but never follow anything else inside
+	-- CMakeFiles: only *.dir entries can own a link.txt. Dependency and test
+	-- scaffolding directories are skipped entirely.
+	local visited = {}
+	local function walk(dir)
+		local norm = vim.fs.normalize(dir)
+		if visited[norm] then
 			return
 		end
+		visited[norm] = true
+
 		local fd = u.fs_scandir(dir)
 		if not fd then
 			return
@@ -770,20 +778,32 @@ function M.find_target_executables(build_dir)
 			end
 			local path = dir .. "/" .. name
 			if kind == "directory" then
-				if not TARGET_SCAN_SKIP_DIRS[name] then
-					walk(path, depth + 1)
+				if name == "CMakeFiles" then
+					local dirs = u.fs_scandir(path)
+					if dirs then
+						while true do
+							local child, child_kind = u.fs_scandir_next(dirs)
+							if not child then
+								break
+							end
+							if child_kind == "directory" and child:sub(-4) == ".dir" then
+								local link = path .. "/" .. child .. "/link.txt"
+								if vim.fn.filereadable(link) == 1 then
+									scan_link_txt(link)
+								end
+							end
+						end
+					end
+				elseif not TARGET_SCAN_SKIP_DIRS[name] then
+					walk(path)
 				end
-			elseif kind == "file" then
-				if name:sub(-6) == ".ninja" then
-					scan_ninja(path)
-				elseif name == "link.txt" then
-					scan_link_txt(path)
-				end
+			elseif kind == "file" and name:sub(-6) == ".ninja" then
+				scan_ninja(path)
 			end
 		end
 	end
 
-	walk(root, 1)
+	walk(root)
 	table.sort(declared)
 	if #declared == 0 then
 		return declared, "no Ninja or CMake link.txt target metadata found in " .. root
