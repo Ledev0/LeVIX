@@ -2,7 +2,7 @@
 -- Runs the current file in a dedicated floating toggleterm (count 9, reused).
 -- When the program exits the float shows "Press ENTER to close" and stays
 -- open until Enter is hit. Supports: java (single-file, JDK 11+), c, cpp,
--- python, bash.
+-- python, bash. C/C++ delegate to the project-aware C++ build module.
 
 local M = {}
 
@@ -12,12 +12,6 @@ local interpreters = {
 }
 
 local run_term
-
--- One-shot compile + run for C/C++; binary goes to a temp path, cached by the OS.
-local function compiled_cmd(compiler, file)
-	local bin = vim.fn.tempname()
-	return string.format("%s -Wall %s -o %s && %s", compiler, file, vim.fn.shellescape(bin), vim.fn.shellescape(bin))
-end
 
 -- NOTE: no shell `read` here — toggleterm cmd-terminals get stdin EOF, so read
 -- returns instantly and the float closes. The prompt is printed as the shell's
@@ -72,25 +66,44 @@ function M.run()
 		vim.notify("LeVIX: buffer has no file to run", vim.log.levels.WARN, { title = "LeVIX Runner" })
 		return
 	end
-	local file = vim.fn.shellescape(path)
 
-	local cmd
-	if interpreters[ft] then
-		cmd = interpreters[ft] .. " " .. file
-	elseif ft == "java" then
-		-- Single-file source launcher (JDK 11+)
-		cmd = "java " .. file
-	elseif ft == "c" then
-		cmd = compiled_cmd("gcc", file)
-	elseif ft == "cpp" then
-		cmd = compiled_cmd("g++", file)
-	else
+	local supported = interpreters[ft] ~= nil or ft == "java" or ft == "c" or ft == "cpp"
+	if not supported then
 		vim.notify(
 			string.format("LeVIX: no runner configured for filetype '%s'", ft),
 			vim.log.levels.WARN,
 			{ title = "LeVIX Runner" }
 		)
 		return
+	end
+
+	-- F5 must run what the user sees: save a modified named buffer first.
+	if vim.bo.modified then
+		local saved, err = pcall(vim.cmd, "silent write")
+		if not saved then
+			vim.notify(
+				"LeVIX: cannot save buffer before running: " .. tostring(err),
+				vim.log.levels.ERROR,
+				{ title = "LeVIX Runner" }
+			)
+			return
+		end
+	end
+
+	-- C/C++ use the project-aware build module (CMake or single-file) so F5
+	-- matches :LeVIXCppRun and never bypasses the verified executable path.
+	if ft == "c" or ft == "cpp" then
+		require("core.levix.cpp").run()
+		return
+	end
+
+	local file = vim.fn.shellescape(path)
+	local cmd
+	if interpreters[ft] then
+		cmd = interpreters[ft] .. " " .. file
+	else
+		-- Single-file source launcher (JDK 11+)
+		cmd = "java " .. file
 	end
 
 	M.exec_cmd(cmd)
