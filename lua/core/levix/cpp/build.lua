@@ -870,7 +870,9 @@ function M.resolve_executables(build_dir, last)
 	for _, exe in pairs(by_path) do
 		local declared_match = declared_set ~= nil and declared_set[vim.fs.normalize(exe.path)] == true
 		local touched = last.started ~= nil and exe.mtime >= last.started
-		if declared_match or touched then
+		-- With generator metadata, only declared targets are legitimate: a
+		-- freshly touched helper script is not part of the build's outputs.
+		if declared_match or (declared_set == nil and touched) then
 			exe.verified = true
 			exe.declared = declared_match
 			exe.unchanged = last.started ~= nil and exe.mtime < last.started

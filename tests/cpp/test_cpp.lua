@@ -700,6 +700,26 @@ test("untouched non-target artifacts are excluded from selection", function()
 	eq(selection.skipped, 1)
 end)
 
+test("touched non-target executables are excluded when target metadata exists", function()
+	local dir = tmpdir("targets-touched-helper")
+	local app = dir .. "/app"
+	local helper = dir .. "/gen_helper.sh"
+	make_executable(app)
+	make_executable(helper)
+	set_mtime(app, 1000)
+	set_mtime(helper, 3000)
+	writefile(dir .. "/build.ninja", {
+		"build app: CXX_EXECUTABLE_LINKER__app_Debug CMakeFiles/app.dir/main.cpp.o",
+	})
+
+	local selection = build.resolve_executables(dir, { ok = true, started = 2000 })
+	eq(selection.target_aware, true)
+	eq(#selection.candidates, 1, "only the declared target may be offered")
+	eq(selection.candidates[1].name, "app")
+	eq(find_exe(selection.candidates, "gen_helper.sh"), nil, "touched helper must not be selectable")
+	eq(selection.skipped, 1, "touched helper must be counted as skipped")
+end)
+
 -- ── output float geometry ──────────────────────────────────────────────────
 
 test("output geometry always fits inside editor dimensions", function()
