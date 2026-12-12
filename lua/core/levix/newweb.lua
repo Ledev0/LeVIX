@@ -1,17 +1,10 @@
 local M = {}
 
--- Validate JSON syntax
+-- Validate JSON syntax (the caller reports failures once, after collecting them)
 local function validate_json(content, filename)
-	local ok, result = pcall(function()
-		vim.fn.json_decode(content)
-	end)
+	local ok, result = pcall(vim.fn.json_decode, content)
 	if not ok then
-		vim.notify(
-			string.format("❌ Invalid JSON in %s: %s", filename, result),
-			vim.log.levels.ERROR,
-			{ title = "LeVIX New Web" }
-		)
-		return false
+		return false, string.format("invalid JSON in %s: %s", filename, result)
 	end
 	return true
 end
@@ -42,22 +35,25 @@ local function check_npm_dependency(package_name, install_hint)
 	return code == 0, install_hint
 end
 
--- Copy a template file from template_dir to the project directory
+-- Copy a template file from template_dir to the project directory.
+-- Returns ok, error message; never notifies (the caller reports one error).
 local function copy_template(template_dir, template_name, dest_path)
 	local template_file = template_dir .. "/" .. template_name
 	local dest_file = dest_path .. "/" .. template_name
 
-	if not vim.fn.filereadable(template_file) then
-		vim.notify(
-			string.format("❌ Template not found: %s", template_file),
-			vim.log.levels.ERROR,
-			{ title = "LeVIX New Web" }
-		)
-		return false
+	if vim.fn.filereadable(template_file) ~= 1 then
+		return false, "template not found: " .. template_file
 	end
 
-	local content = vim.fn.readfile(template_file)
-	vim.fn.writefile(content, dest_file)
+	local read_ok, content = pcall(vim.fn.readfile, template_file)
+	if not read_ok then
+		return false, string.format("cannot read %s: %s", template_file, content)
+	end
+
+	local write_ok, write_err = pcall(vim.fn.writefile, content, dest_file)
+	if not write_ok then
+		return false, string.format("cannot write %s: %s", dest_file, write_err)
+	end
 
 	return true
 end
@@ -120,36 +116,68 @@ function M.new_from_template(template_dir, project_name, project_type, files_to_
 		return false
 	end
 
-	print(string.format(" [LeVIX] Creating %s project: %s", project_type, project_name))
-
-	vim.fn.mkdir(project_path, "p")
-	print(string.format(" [LeVIX] Created directory: %s", project_path))
-
-	local all_copied = true
+	-- Preflight every template before touching the filesystem: a missing
+	-- template must never create an empty/partial project directory.
+	local missing = {}
 	for _, file in ipairs(files_to_copy) do
-		if not copy_template(template_dir, file, project_path) then
-			all_copied = false
+		if vim.fn.filereadable(template_dir .. "/" .. file) ~= 1 then
+			missing[#missing + 1] = file
 		end
 	end
-
-	if not all_copied then
+	if #missing > 0 then
 		vim.notify(
-			"❌ Failed to copy some templates. Check templates directory.",
+			string.format(
+				"❌ Template check failed for %s: missing %s in %s",
+				project_type,
+				table.concat(missing, ", "),
+				template_dir
+			),
 			vim.log.levels.ERROR,
 			{ title = "LeVIX New " .. project_type }
 		)
 		return false
 	end
 
-	-- Validate JSON files
+	print(string.format(" [LeVIX] Creating %s project: %s", project_type, project_name))
+
+	-- Only remove the directory on failure when this call created it.
+	local created = vim.fn.isdirectory(project_path) == 0
+	local mkdir_ok, mkdir_err = pcall(vim.fn.mkdir, project_path, "p")
+	if not mkdir_ok then
+		vim.notify(
+			string.format("❌ Cannot create %s: %s", project_path, mkdir_err),
+			vim.log.levels.ERROR,
+			{ title = "LeVIX New " .. project_type }
+		)
+		return false
+	end
+	print(string.format(" [LeVIX] Created directory: %s", project_path))
+
+	for _, file in ipairs(files_to_copy) do
+		local copied, copy_err = copy_template(template_dir, file, project_path)
+		if not copied then
+			if created then
+				vim.fn.delete(project_path, "rf")
+			end
+			vim.notify(
+				string.format("❌ Failed to scaffold %s: %s", project_name, copy_err),
+				vim.log.levels.ERROR,
+				{ title = "LeVIX New " .. project_type }
+			)
+			return false
+		end
+	end
+
+	-- Validate JSON files and starter paths, reporting one clear error.
+	local problems = {}
 	local json_files = { ".prettierrc.json", ".eslintrc.json", ".stylelintrc.json", "package.json" }
-	local validation_passed = true
 	for _, file in ipairs(json_files) do
 		local file_path = project_path .. "/" .. file
 		if vim.fn.filereadable(file_path) == 1 then
 			local content = table.concat(vim.fn.readfile(file_path), "\n")
-			if not validate_json(content, file) then
-				validation_passed = false
+			local valid, err = validate_json(content, file)
+			if not valid then
+				problems[#problems + 1] = err
 			end
 		end
 	end
@@ -163,19 +191,20 @@ function M.new_from_template(template_dir, project_name, project_type, files_to_
 
 	-- Validate starter files exist
 	for _, file in ipairs(files_to_copy) do
-		local file_path = project_path .. "/" .. file
-		if vim.fn.filereadable(file_path) == 0 then
-			vim.notify(
-				string.format("❌ File not created: %s", file),
-				vim.log.levels.ERROR,
-				{ title = "LeVIX New " .. project_type }
-			)
-			validation_passed = false
+		if vim.fn.filereadable(project_path .. "/" .. file) == 0 then
+			problems[#problems + 1] = "file not created: " .. file
 		end
 	end
 
-	if not validation_passed then
-		vim.notify("❌ File validation failed", vim.log.levels.ERROR, { title = "LeVIX New " .. project_type })
+	if #problems > 0 then
+		if created then
+			vim.fn.delete(project_path, "rf")
+		end
+		vim.notify(
+			"❌ Project validation failed:\n" .. table.concat(problems, "\n"),
+			vim.log.levels.ERROR,
+			{ title = "LeVIX New " .. project_type }
+		)
 		return false
 	end
 
