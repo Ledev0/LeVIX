@@ -32,6 +32,7 @@ function M.check()
 
 	vim.health.start("LeVIX — Build Requirements")
 	check_executable("make", "Required for telescope-fzf-native and Treesitter parsers")
+	check_executable("tree-sitter", "npm install -g tree-sitter-cli")
 
 	vim.health.start("LeVIX — C++ Build")
 	if vim.fn.executable("cmake") == 1 then

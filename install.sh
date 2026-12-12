@@ -115,6 +115,13 @@ for tool in git make unzip curl rg fd node python3 cargo; do
     fi
 done
 
+if ! command -v tree-sitter &> /dev/null; then
+    echo -e "  ${RED}✗${RESET} tree-sitter (CLI) is missing."
+    MISSING=1
+else
+    echo -e "  ${GREEN}✓${RESET} tree-sitter (CLI) is ready."
+fi
+
 
 if [ $NEEDS_NVIM -eq 1 ] || [ $MISSING -eq 1 ]; then
     echo -e "\n${YELLOW}Install the missing tools with your package manager. For example:${RESET}\n"
@@ -124,6 +131,7 @@ if [ $NEEDS_NVIM -eq 1 ] || [ $MISSING -eq 1 ]; then
     echo -e "  ${CYAN}Void:${RESET}   sudo xbps-install neovim git make unzip curl ripgrep fd nodejs python3 cargo"
     echo -e "  ${CYAN}Gentoo:${RESET} sudo emerge --ask dev-vcs/git sys-devel/make app-arch/unzip net-misc/curl sys-apps/ripgrep sys-apps/fd net-libs/nodejs dev-lang/python dev-lang/rust"
     echo -e "  ${CYAN}Nix:${RESET}    nix-env -iA nixpkgs.neovim nixpkgs.git nixpkgs.make nixpkgs.unzip nixpkgs.curl nixpkgs.ripgrep nixpkgs.fd nixpkgs.nodejs nixpkgs.python3 nixpkgs.cargo"
+    echo -e "  ${CYAN}Tree-sitter CLI:${RESET} npm install -g tree-sitter-cli"
     echo ""
     exit 1
 fi

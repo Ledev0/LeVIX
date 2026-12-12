@@ -609,6 +609,12 @@ sudo emerge --ask dev-vcs/git sys-devel/make app-arch/unzip net-misc/curl sys-ap
 nix-env -iA nixpkgs.neovim nixpkgs.git nixpkgs.make nixpkgs.unzip nixpkgs.curl nixpkgs.ripgrep nixpkgs.fd nixpkgs.nodejs nixpkgs.python3 nixpkgs.cargo
 ```
 
+Install the Tree-sitter CLI (required to compile parsers):
+
+```bash
+npm install -g tree-sitter-cli
+```
+
 Then clone and run the installer:
 
 ```bash
@@ -655,7 +661,7 @@ If you answer `y`, the script downloads the latest stable AppImage from GitHub a
 
 **Step 2 — Core dependency check**
 
-Verifies `git`, `make`, `unzip`, `curl`, `rg`, `fd`, `node`, `python3`, and `cargo` are in your PATH. If any are missing, it prints example install commands for each distro and exits:
+Verifies `git`, `make`, `unzip`, `curl`, `rg`, `fd`, `node`, `python3`, `cargo`, and the `tree-sitter` CLI are in your PATH. If any are missing, it prints example install commands for each distro and exits:
 
 ```
 Arch:   sudo pacman -S neovim git make unzip curl ripgrep fd nodejs python cargo
@@ -665,6 +671,8 @@ Void:   sudo xbps-install neovim git make unzip curl ripgrep fd nodejs python3 c
 Gentoo: sudo emerge --ask dev-vcs/git sys-devel/make app-arch/unzip net-misc/curl sys-apps/ripgrep sys-apps/fd net-libs/nodejs dev-lang/python dev-lang/rust
 Nix:    nix-env -iA nixpkgs.neovim nixpkgs.git nixpkgs.make nixpkgs.unzip nixpkgs.curl nixpkgs.ripgrep nixpkgs.fd nixpkgs.nodejs nixpkgs.python3 nixpkgs.cargo
 ```
+
+If the Tree-sitter CLI is missing, install it with `npm install -g tree-sitter-cli`.
 
 **Step 3 — Language tooling (optional)**
 
@@ -697,6 +705,7 @@ Existing `~/.config/nvim` is moved to `~/.config/nvim.bak.<timestamp>`. Then the
 | fd (fd-find on Debian/Fedora/Void, fd on Arch/Gentoo) | Telescope file finding |
 | curl | mason.nvim downloads |
 | make | Treesitter parser compilation |
+| tree-sitter CLI | Treesitter parser compilation and updates (`npm install -g tree-sitter-cli`) |
 | cargo | blink.cmp native fuzzy matcher build |
 | Nerd Font | UI icons (statusline, bufferline, signs, dashboard) |
 | unzip | Mason downloads |
@@ -731,7 +740,7 @@ Checks five categories:
 - prettier, htmlhint, stylelint, eslint_d
 
 ### Build Requirements
-- cargo (blink.cmp), make (Treesitter)
+- cargo (blink.cmp), make (Treesitter), tree-sitter CLI (`npm install -g tree-sitter-cli`)
 
 ### Runtime
 - Neovim version >= 0.12
