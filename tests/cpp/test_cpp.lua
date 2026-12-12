@@ -11,14 +11,26 @@ local cpp = require("core.levix.cpp")
 local real_notify = vim.notify
 vim.notify = function() end
 
-local T = { passed = 0, failed = 0, skipped = 0, failures = {} }
+local T = { passed = 0, failed = 0, skipped = 0, total = 0, names = {}, failures = {} }
 local temp_dirs = {}
+local SKIP = {}
 
 local function test(name, fn)
+	if T.names[name] then
+		T.failed = T.failed + 1
+		T.failures[#T.failures + 1] = "duplicate test name: " .. name
+		print("FAIL duplicate test name: " .. name)
+		return
+	end
+	T.names[name] = true
+	T.total = T.total + 1
+
 	local ok, err = pcall(fn)
 	if ok then
 		T.passed = T.passed + 1
 		print("ok   " .. name)
+	elseif err == SKIP then
+		T.skipped = T.skipped + 1
 	else
 		T.failed = T.failed + 1
 		T.failures[#T.failures + 1] = name .. ": " .. tostring(err)
@@ -27,8 +39,8 @@ local function test(name, fn)
 end
 
 local function skip(name, reason)
-	T.skipped = T.skipped + 1
 	print("skip " .. name .. " (" .. reason .. ")")
+	error(SKIP, 0)
 end
 
 local function eq(actual, expected, msg)
@@ -1379,6 +1391,17 @@ end)
 cleanup_windows()
 for _, dir in ipairs(temp_dirs) do
 	vim.fn.delete(dir, "rf")
+end
+
+-- Harness accounting: every registered test must have exactly one outcome.
+local accounted = T.passed + T.failed + T.skipped
+if accounted ~= T.total then
+	T.failures[#T.failures + 1] = string.format(
+		"harness accounting: %d outcomes for %d registered tests (duplicate names or double-counted skips)",
+		accounted,
+		T.total
+	)
+	T.failed = T.failed + 1
 end
 
 print("")
