@@ -296,22 +296,28 @@ Runs three operations sequentially:
 
 1. `lazy.sync({ wait = true })` — updates all lazy.nvim plugins
 2. `nvim-treesitter.install.update({ with_sync = true })` — updates Treesitter parsers
-3. `git pull origin main` — pulls latest LeVIX core from GitHub
+3. Core update — verifies the config repo is on `main`, then runs `git pull --ff-only origin main`
+
+The core update uses async argv-list jobs with `git -C <config>`, never a shell string, so config paths containing spaces are safe. On any other branch it aborts with a clear warning instead of merging; fast-forward-only pulls also refuse divergent local history.
 
 ### `:LeVIXNewWeb <project-name>`
 
 Creates a frontend project scaffold. Implementation in `lua/core/levix/newweb.lua`. Steps:
 
-1. Creates `<project-name>/` directory in current working directory
-2. Copies template files from `templates/frontend/` in the LeVIX config directory:
+1. Rejects an existing `<project-name>/` directory up front
+2. Preflights every required template with `filereadable() == 1` before touching the filesystem
+3. Creates `<project-name>/` in the current working directory
+4. Copies template files from `templates/frontend/` in the LeVIX config directory, with each read/write wrapped in `pcall`:
    - Starter files: `index.html`, `style.css`, `script.js`
    - Config files: `package.json`, `.prettierrc.json`, `.eslintrc.json`, `.stylelintrc.json`, `.gitignore`
-3. Validates all JSON files with `vim.fn.json_decode`
-4. Validates `index.html` contains a `<!DOCTYPE>` declaration
-5. Checks if `stylelint-config-standard` is installed globally (npm), warns if missing
-6. Switches Neovim cwd to the new project
-7. Opens Oil file explorer at the project directory
-8. Prints a summary with available LeVIX features (Emmet, format, lint, LSP)
+5. Validates all JSON files with `vim.fn.json_decode`
+6. Validates `index.html` contains a `<!DOCTYPE>` declaration
+7. Checks if `stylelint-config-standard` is installed globally (npm), warns if missing
+8. Switches Neovim cwd to the new project
+9. Opens Oil file explorer at the project directory
+10. Prints a summary with available LeVIX features (Emmet, format, lint, LSP)
+
+On any failure LeVIX reports one clear error and removes only the directory this invocation created; a pre-existing project directory is rejected and never deleted.
 
 The repo's `templates/` directory is structured for future expansion:
 
@@ -352,13 +358,13 @@ Toggles the transparent background (implemented in `lua/core/levix/transparency.
 
 ### Startup Update Check
 
-2 seconds after startup, LeVIX runs `git fetch origin main` in the config directory. If the local branch is behind, a notification is shown: `"✨ New updates available for LeVIX! Run :LeVIXUpdate to pull changes."` Disable with `vim.g.levix_check_updates = false`.
+2 seconds after startup, LeVIX runs `git fetch origin main` in the config directory. If the local branch is `main` and behind `origin/main`, a notification is shown: `"✨ New updates available for LeVIX! Run :LeVIXUpdate to pull changes."` On any other branch the check is skipped instead of comparing unrelated history. Disable with `vim.g.levix_check_updates = false`.
 
 ---
 
 ## C++ Build Module
 
-A dedicated C++ workflow (first slice of C++ Overkill Mode) in `lua/core/levix/cpp/`. Detects CMake vs single-file projects, builds asynchronously, and runs/debugs the executable resolved from the **same** build operation — a failed build can never run a stale executable. CMake executables are verified against the targets declared by the generated build system, so unchanged sibling targets remain selectable while artifacts that cannot be tied to the build are refused with an explicit reason.
+A dedicated C++ workflow (first slice of C++ Overkill Mode) in `lua/core/levix/cpp/`. Detects CMake vs single-file projects, builds asynchronously, and runs/debugs the executable resolved from the **same** build operation — a failed build can never run a stale executable. CMake executables are verified against the targets declared by the generated build system (Ninja `EXECUTABLE_LINKER` edges and Makefile `link.txt` files at any depth), so unchanged sibling targets remain selectable while artifacts that cannot be tied to the build are refused with an explicit reason.
 
 ### Files
 
@@ -388,17 +394,19 @@ Keymaps (buffer-local, C/C++ buffers): `<leader>bc` configure, `<leader>bb` buil
 
 ### CMake mode
 
-`CMakeLists.txt` detected by walking upward; dedicated `<root>/build` dir preserved across builds (generator/build type never overridden once a cache exists). After a build the module reads executable target paths from the generated build system (Ninja `EXECUTABLE_LINKER` edges or CMake `link.txt`) and resolves them to runnable files (including custom runtime output dirs). A single verified match is used directly; multiple matches open a `vim.ui.select` picker (unchanged siblings are marked `[unchanged]`) instead of guessing. Libraries (`*.so*`, `*.a`, `*.o`), `CMakeFiles/`, `_deps/` and `Testing/` are ignored; candidates are sorted newest first.
+`CMakeLists.txt` detected by walking upward; dedicated `<root>/build` dir preserved across builds (generator/build type never overridden once a cache exists). After a build the module reads executable target paths from the generated build system (Ninja `EXECUTABLE_LINKER` edges or CMake `link.txt`) and resolves them to runnable files (including custom runtime output dirs). The build tree is walked without a depth limit, so targets nested deeply in the source tree are found; inside any `CMakeFiles/` directory only `*.dir` children are inspected, while `_deps/`, `Testing/`, `.git/` and other scaffolding are skipped. A single verified match is used directly; multiple matches open a `vim.ui.select` picker (unchanged siblings are marked `[unchanged]`) instead of guessing. Libraries (`*.so*`, `*.a`, `*.o`), `CMakeFiles/`, `_deps/` and `Testing/` are ignored; candidates are sorted newest first.
 
-If a generator exposes no target metadata, only artifacts modified after the build started are offered. When that also yields nothing, LeVIX reports the limitation and refuses to run/debug an unverified executable rather than falling back to the newest file.
+When target metadata exists, only executables it declares are accepted — a freshly touched helper script is not treated as a build output. Only when the generator exposes no target metadata at all does LeVIX fall back to artifacts modified after the build started. When neither source yields an executable, LeVIX reports the limitation and refuses to run/debug an unverified executable rather than falling back to the newest file.
 
 ### Errors & navigation
 
-Build output appears in a floating window clamped to the editor dimensions (borderless fallback on very small screens); quickfix list populated from `file:line[:col]: severity: message`, relative paths resolved against the build cwd and the list cleared on success. Build failures are notified distinctly from execution failures. Compiler output is preserved in the float on failure; suppressed on success when chained from run/debug.
+Build output appears in a floating window clamped to the editor dimensions (borderless fallback on very small screens); quickfix list populated from `file:line[:col]: severity: message`, relative paths resolved against the build cwd and the list cleared on success. Linker diagnostics that omit a severity (`file:line[:col]: message`, including `ld`'s `file:line:(.text+0x…): message` form) are parsed as errors and deduplicated so the unresolved symbol is reported once. Build failures are notified distinctly from execution failures. Compiler output is preserved in the float on failure; suppressed on success when chained from run/debug.
 
 ### Tests
 
-`nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua` — 45 headless checks (detection incl. headers and case-insensitive extensions, paths with spaces, C/C++ command construction, spawn failures without tracebacks, operation-lock rejection/release incl. internal configure and clean cancellation, failed build never reaching the run path, real C and C++ build+run binary identity, exact debugger binary, target-aware Ninja/link.txt selection with unchanged siblings and unverifiable-artifact refusal, float geometry bounds, quickfix, ambiguous executables and library filtering, clean safety incl. refusal paths, clangd args, real CMake configure/build and multi-target integration). Tool-dependent cases report `skip` with a reason when a binary is absent; temp dirs only, never user projects.
+`nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua` — 53 headless checks (detection incl. headers and case-insensitive extensions, paths with spaces, C/C++ command construction, spawn failures without tracebacks, operation-lock rejection/release incl. internal configure and clean cancellation, failed build never reaching the run path, real C and C++ build+run binary identity, exact debugger binary, target-aware Ninja/link.txt selection with unchanged siblings and unverifiable-artifact refusal, nested Makefile targets at arbitrary depth, real CMake targets at depths 2/4/6 with both generators on first and no-op rebuilds, a real failing link producing an undefined-reference quickfix, declared-target-only selection when metadata exists, float geometry bounds, quickfix, ambiguous executables and library filtering, clean safety incl. refusal paths, clangd args, real CMake configure/build and multi-target integration). The harness counts `skip()` only as skipped, asserts `passed + failed + skipped == total`, and rejects duplicate test names. Tool-dependent cases report `skip` with a reason when a binary is absent; temp dirs only, never user projects.
+
+Core module tests: `nvim --headless -u tests/minimal_init.lua -l tests/core/test_newweb.lua` (likewise `test_update.lua`, `test_health.lua`, `test_runner.lua`) — scaffold preflight/cleanup, update branch and space-in-path handling against a bare origin, tree-sitter health reporting, and F5 save/delegation behavior.
 
 ---
 
@@ -489,7 +497,7 @@ All keymaps are defined in a single file organized by group. Plugin files only h
 
 | Key | Description |
 |-----|-------------|
-| `<F5>` / `<leader>dr` | Run file (`core/levix/runner.lua`): runs python and bash, runs java single-file, compiles + runs c/cpp. Output opens in a floating terminal; when the program exits it shows "Press ENTER to close" — Enter closes the float |
+| `<F5>` / `<leader>dr` | Run file (`core/levix/runner.lua`): writes a modified named buffer first so the program matches what you see, then runs python/bash or java single-file; c/cpp delegate to the project-aware C++ module (same verified build/run path as `:LeVIXCppRun`). Output opens in a floating terminal; when the program exits it shows "Press ENTER to close" — Enter closes the float |
 | `<F6>` / `<leader>dc` | Run with debug (DAP continue — pick adapter, hit breakpoints, step with F10/F11/F12) |
 | `<F10>` | Step over |
 | `<F11>` | Step into |
@@ -705,8 +713,8 @@ Existing `~/.config/nvim` is moved to `~/.config/nvim.bak.<timestamp>`. Then the
 | fd (fd-find on Debian/Fedora/Void, fd on Arch/Gentoo) | Telescope file finding |
 | curl | mason.nvim downloads |
 | make | Treesitter parser compilation |
-| tree-sitter CLI | Treesitter parser compilation and updates (`npm install -g tree-sitter-cli`) |
-| cargo | blink.cmp native fuzzy matcher build |
+| tree-sitter CLI | Treesitter parser compilation and updates — required, `:checkhealth` reports an error when missing (`npm install -g tree-sitter-cli`) |
+| cargo | Checked by `install.sh`; blink.cmp itself uses prebuilt fuzzy binaries |
 | Nerd Font | UI icons (statusline, bufferline, signs, dashboard) |
 | unzip | Mason downloads |
 
@@ -728,10 +736,10 @@ Existing `~/.config/nvim` is moved to `~/.config/nvim.bak.<timestamp>`. Then the
 
 Run `:checkhealth core.levix` (implemented in `lua/core/levix/health.lua`).
 
-Checks five categories:
+Checks seven categories:
 
 ### Core Tools
-- git, rg, fd, curl
+- git, rg, fd, curl, unzip
 
 ### Language Tooling
 - java (JDK >= 17), python3, ruff, gcc, g++, clang-tidy
@@ -740,7 +748,13 @@ Checks five categories:
 - prettier, htmlhint, stylelint, eslint_d
 
 ### Build Requirements
-- cargo (blink.cmp), make (Treesitter), tree-sitter CLI (`npm install -g tree-sitter-cli`)
+- make (Treesitter), tree-sitter CLI — the CLI is a required check reported at ERROR level with the advice `npm install -g tree-sitter-cli`
+
+### C++ Build
+- cmake/ninja (warnings/info), C++ and C compilers, clangd
+
+### C++ Debug
+- codelldb (warning when missing; `:LeVIXCppDebug` needs it)
 
 ### Runtime
 - Neovim version >= 0.12
