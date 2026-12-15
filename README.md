@@ -210,7 +210,7 @@ DAP UI (`rcarriga/nvim-dap-ui`) opens automatically on debug start, closes on te
 
 ### File Explorer
 
-**`stevearc/oil.nvim`** — Edit filesystem as a buffer. Default file explorer. Shows hidden files. Icon column.
+**`stevearc/oil.nvim`** — Edit filesystem as a buffer. Default file explorer. `<leader>o` toggles a persistent left sidebar; `<CR>` opens the selected file in the editor while keeping the explorer visible. Shows hidden files. Icon column.
 
 ### Git
 
@@ -570,7 +570,7 @@ All keymaps are defined in a single file organized by group. Plugin files only h
 
 | Key | Description |
 |-----|-------------|
-| `<leader>o` | Open Oil file explorer |
+| `<leader>o` | Toggle Oil file explorer sidebar (left split; `<CR>` opens the file in the editor) |
 | `<leader>z` | Toggle zen mode |
 
 ### Emmet (Insert Mode)
