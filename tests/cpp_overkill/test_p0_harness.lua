@@ -2,7 +2,7 @@
 -- suite trustworthy is that skip() is never counted as a pass.
 -- Run: nvim --headless -u tests/minimal_init.lua -l tests/cpp_overkill/test_p0_harness.lua
 
-local test_dir = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
+local test_dir = vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p"))
 local helpers = vim.fs.normalize(test_dir .. "/../helpers")
 local harness = dofile(helpers .. "/harness.lua")
 
