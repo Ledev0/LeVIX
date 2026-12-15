@@ -35,6 +35,7 @@ Loading order:
 2. `core.keymaps` — global keybindings
 3. `config.lazy` — lazy.nvim bootstrap and plugin loading
 4. `core.commands` — custom LeVIX commands and startup check
+5. `core.levix.profiles` — opt-in profile framework (inactive by default)
 
 ### Core Modules (`lua/core/`)
 
@@ -46,6 +47,8 @@ Loading order:
 | `levix/health.lua` | `:checkhealth core.levix` implementation |
 | `levix/newweb.lua` | `:LeVIXNewWeb` scaffolding logic |
 | `levix/oil.lua` | Shared Oil sidebar: open at a directory, toggle, close without closing the last window |
+| `levix/profiles/init.lua` | Profile framework: registry, activation order (`LEVIX_PROFILE` → `vim.g.levix_profile` → `:LeVIXProfile`), rollback on failure, `User LeVIXProfileChanged` |
+| `levix/profiles/cpp_overkill/init.lua` | `cpp-overkill` profile skeleton: FileType hooks, teardown contract, tracked buffer keymaps |
 | `levix/transparency.lua` | Background transparency — clears hl-group backgrounds (Normal, floats, chrome) so the host terminal (e.g. foot) shows through; re-applies on `ColorScheme`/`UIEnter` |
 
 ### Settings (`core/options.lua`)
@@ -356,6 +359,17 @@ Toggles the transparent background (implemented in `lua/core/levix/transparency.
 - Re-applied automatically on `ColorScheme` (theme switches) and `UIEnter` — themes reset highlight groups on load, so a one-time `highlight Normal guibg=none` gets wiped the moment you switch themes.
 - Disable permanently with `vim.g.levix_transparency = false`.
 - Pairs with a transparent terminal: foot (`[colors] alpha`), or OpenCode's `matrix-transparent` custom theme, for a fully see-through setup.
+
+### `:LeVIXProfile [name|off]`
+
+Activates an opt-in feature set (implemented in `lua/core/levix/profiles/`).
+
+- Activation order: `LEVIX_PROFILE` env var → `vim.g.levix_profile` → `:LeVIXProfile <name>`.
+- Bare `:LeVIXProfile` reports the active profile; `off` deactivates.
+- Unknown names notify once and never raise; a profile whose `setup()` fails is rolled back and leaves nothing active.
+- **Inactive contract:** with no profile active, no `core.levix.profiles.<name>` module is loaded and no hooks (autocmds, commands, keymaps) are installed. The base config behaves exactly as before.
+- `:checkhealth core.levix` has a "Profiles" section listing the active and available profiles.
+- Available today: `cpp-overkill` (skeleton — presets, tuned clangd, tests, analysis and scaffolding arrive in later phases).
 
 ### Startup Update Check
 
