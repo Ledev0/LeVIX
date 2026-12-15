@@ -7,7 +7,7 @@ Each entry records what was done and the evidence. A phase is `done` only when i
 |---|---|---|---|---|
 | P0 | done | `main` d18f684, ed78aa1 | `tests/run_all.sh` 77 passed, 0 failed, 0 skipped; syntax check 52 files, 0 failed; `git diff --check` clean | 2026-12-15 |
 | P1 | done | `main` 2994f01..e9ee5a8 | `tests/run_all.sh` 90 passed, 0 failed, 0 skipped; inactive gate: `nvim -u init.lua` child loads no profile module and installs no hooks; startup median 61.54 ms with the profile off | 2026-12-15 |
-| P2 | todo | | | |
+| P2 | done | `main` fcb345e..f99c9bd | `tests/run_all.sh` 104 passed, 0 failed, 0 skipped; syntax check 59 files, 0 failed; `:checkhealth core.levix` lists 35 tools incl. `tree-sitter`; startup median 59.04 ms with the profile off | 2026-12-15 |
 | P3 | todo | | | |
 | P4 | todo | | | |
 | P5 | todo | | | |
@@ -116,7 +116,46 @@ $ git diff --check
 
 Startup budget (profile off, median of 10 `--startuptime` runs): baseline before P1 92.95 ms, after P1 61.54 ms. Run-to-run variance is high (baseline max 216 ms, after max 90 ms), so the numbers are not directly comparable; both are inside the "+5 ms over baseline" budget and the framework adds one `require` at startup.
 
-### P2 — (not started)
+### P2 — Tool registry and doctor
+
+* Task 2.1: `lua/core/levix/profiles/cpp_overkill/tools.lua` holds the only tool table. Each entry has `id`, `bins` (alternate names, e.g. `fd`/`fdfind`, `cmake-format`/`gersemi`), `version_args`, `version_pattern`, optional `min`, `enables`, `install` (apt/dnf/pacman/brew and Mason/upstream hints), plus `label`, `missing_level` and an optional `resolve` function.
+  All 35 spec entries are present; numeric minimums: cmake 3.21 (presets v3), gdb 14 (native DAP). `codelldb` resolves through `mason-registry` because it is not on `PATH`.
+  Detection is centralized: `availability()` is the cheap executable-only path, `probe()` the async version path. No other module calls `vim.fn.executable`.
+* Task 2.2: pure `parse_version(output, pattern)` (nil-safe, trims capture) and `compare(a, b)` (numeric component-wise, missing components are zero, suffixes ignored). Tested against ten captured real outputs.
+* Task 2.3: `probe(defs, cb, { timeout = 2000 })` uses `vim.system` asynchronously, parses stdout **and** stderr, tolerates spawn errors, nonzero exits and timeouts. `probe_all(cb)` probes the registry once, caches in `M.results` for the session and queues concurrent callers until the in-flight probe finishes.
+* Task 2.4: `tools.health()` prints one OK/WARN/ERROR/info row per tool; missing and too-old tools carry their disabled features and the host install hint. Versions appear from the cache; before the first probe finishes the section prints availability plus "tool versions are being probed in the background — reopen :checkhealth in a moment for versions". The health section is required only when the active profile is `cpp-overkill`, so the inactive gate still loads nothing.
+* Task 2.5: `:LeVIXCppDoctor` (registered in `setup()`, removed in `teardown()`) opens a float. With cached results it renders immediately; otherwise it shows `Probing tools…` and rewrites the buffer when the async probe lands. `q`/`<Esc>` close it.
+* Tests: `tests/cpp_overkill/test_p2_tools.lua` (11) and `tests/cpp_overkill/test_p2_doctor.lua` (4):
+  * every required id exactly once; every definition self-describing (bins, version args/pattern, features, install hint, severity)
+  * ten captured version outputs; garbage/nil inputs; dotted comparison edge cases
+  * real fake-binary probe (version, missing binary, 300 ms timeout with a sleeping script, nonzero exit with garbage)
+  * session cache reuse; status mapping to ok/warn/error/info; descriptions and install hints
+  * `:LeVIXCppDoctor` exists only while active and is removed by teardown
+  * float rendering from cache, async refresh from `Probing tools…`, and health records with version/advice
+  * P1 inactive gate extended: child startup with the profile off asserts `tools=false` and `doctor=0`; activation keeps `tools=false` until first use.
+
+P2 gate evidence (on `main` at `f99c9bd`):
+
+```
+$ tests/run_all.sh
+TOTAL                                                104 passed   0 failed   0 skipped
+run_all: OK
+
+$ nvim --headless -u NONE -l tests/helpers/syntax_check.lua
+syntax check: 59 files, 0 failed
+
+$ git diff --check
+(no output)
+
+$ LEVIX_PROFILE=cpp-overkill nvim --headless -u init.lua -c "checkhealth core.levix" ...
+LeVIX — C++ Overkill Tools ~
+- 35 rows including ✅ OK tree-sitter found (version unknown)
+- tool versions are being probed in the background — reopen :checkhealth in a moment for versions
+```
+
+Startup budget (profile off, median of 10 `--startuptime` runs): 59.04 ms (min 54.44, max 126.93), versus 61.54 ms after P1 and 92.95 ms baseline. No new startup work: `tools.lua` is only loaded on demand.
+
+### P3 — (not started)
 
 ## Blockers
 
@@ -137,3 +176,8 @@ Startup budget (profile off, median of 10 `--startuptime` runs): baseline before
 - (2026-12-15) `resolve()` treats a non-empty `LEVIX_PROFILE` as authoritative: `LEVIX_PROFILE=off` disables profiles even when `vim.g.levix_profile` names one.
 - (2026-12-15) The inactive-profile gate lives in `tests/cpp_overkill/test_p1_profile.lua` (real child `nvim -u init.lua`) instead of a separate `test_p1_inactive.lua` file. It asserts the same contract and keeps all startup probes beside the framework tests; `tests/run_all.sh` already discovers it.
 - (2026-12-15) `track_buffer_keymap` is public on the cpp-overkill profile so the teardown contract (remove keymaps it created) is testable now, before later phases add real keymaps.
+- (2026-12-15) P2 health is availability-first: `:checkhealth` runs before any probe cache exists, so it lists every tool immediately (missing/old tools already have their advice) and starts the async probe. Versions replace "version unknown" only once `M.results` is populated; the section says so instead of blocking. The doctor float refreshes in place because a float buffer is safe to rewrite, while health output belongs to `:checkhealth`.
+- (2026-12-15) Probe results are cached for the session and never invalidated automatically. Tool installations do not change while Neovim runs; restarting Neovim (or clearing `tools.results` in tests) re-probes.
+- (2026-12-15) Registry entries carry extra fields beyond the spec (`label`, `missing_level`, `resolve`) so health severity and Mason-installed tools are data-driven rather than special-cased in health/doctor. `lld` accepts `ld.lld` (Ubuntu installs no plain `lld` binary), `fd` accepts `fdfind`, `cmake-format` accepts `gersemi`.
+- (2026-12-15) P2 tests are split into `test_p2_tools.lua` (pure registry/parsing/probing) and `test_p2_doctor.lua` (command/float/health) so each commit is self-contained and testable: the registry commit has no dependency on the doctor module, and the doctor commit carries its own tests.
+- (2026-12-15) The async doctor test replaces `tools.probe_all` with a scheduled stub instead of probing the host toolchain, keeping the test deterministic and independent of which tools are installed.

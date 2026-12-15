@@ -48,6 +48,9 @@ Loading order:
 | `levix/newweb.lua` | `:LeVIXNewWeb` scaffolding logic |
 | `levix/profiles/init.lua` | Profile framework: registry, activation order (`LEVIX_PROFILE` → `vim.g.levix_profile` → `:LeVIXProfile`), rollback on failure, `User LeVIXProfileChanged` |
 | `levix/profiles/cpp_overkill/init.lua` | `cpp-overkill` profile skeleton: FileType hooks, teardown contract, tracked buffer keymaps |
+| `levix/profiles/cpp_overkill/tools.lua` | Tool registry: detection, version patterns, minimum versions, install hints, async cached probe |
+| `levix/profiles/cpp_overkill/doctor.lua` | `:LeVIXCppDoctor` float, updates when the background probe finishes |
+| `levix/profiles/cpp_overkill/health.lua` | C++ Overkill section in `:checkhealth core.levix` (active profile only) |
 | `levix/transparency.lua` | Background transparency — clears hl-group backgrounds (Normal, floats, chrome) so the host terminal (e.g. foot) shows through; re-applies on `ColorScheme`/`UIEnter` |
 
 ### Settings (`core/options.lua`)
@@ -368,7 +371,16 @@ Activates an opt-in feature set (implemented in `lua/core/levix/profiles/`).
 - Unknown names notify once and never raise; a profile whose `setup()` fails is rolled back and leaves nothing active.
 - **Inactive contract:** with no profile active, no `core.levix.profiles.<name>` module is loaded and no hooks (autocmds, commands, keymaps) are installed. The base config behaves exactly as before.
 - `:checkhealth core.levix` has a "Profiles" section listing the active and available profiles.
-- Available today: `cpp-overkill` (skeleton — presets, tuned clangd, tests, analysis and scaffolding arrive in later phases).
+- Available today: `cpp-overkill` (profile skeleton + tool registry/doctor — presets, tuned clangd, tests, analysis and scaffolding arrive in later phases).
+
+### `:LeVIXCppDoctor`
+
+Available while the `cpp-overkill` profile is active: opens a floating report of every tool the profile cares about (compilers, build systems, LSP, analysis, debuggers, coverage, package managers, search).
+
+- Each row shows `ok`, `warn` (found but older than the profile minimum) or `error` (required and missing), plus the version when known.
+- Missing/old tools list the features they disable and the install command for the host package manager (or a Mason/upstream hint where no package exists).
+- Versions come from an asynchronous `vim.system` probe (2 s timeout per tool, stdout and stderr both parsed) cached for the session — opening the report never blocks the UI. The float shows `Probing tools…` and refreshes itself when the probe finishes; `:checkhealth core.levix` prints a "reopen in a moment" note when versions are still pending.
+- `q` or `<Esc>` closes the float; `:LeVIXCppDoctor` reopens it from the session cache.
 
 ### Startup Update Check
 
