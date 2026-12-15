@@ -329,15 +329,54 @@ function M.show_output(title, lines)
 	return win
 end
 
---- Safety gate for clean operations: only <root>/build is deletable.
+--- Safety gate for clean operations: only directories inside <root> are
+--- deletable. Realpaths are compared, so symlinks cannot escape the project.
 ---@param root string
 ---@param dir string
+---@param opts? { require_cache?: boolean }
 ---@return boolean
-function M.validate_clean_dir(root, dir)
-	if not root or not dir or root == "" or dir == "" then
+function M.validate_clean_dir(root, dir, opts)
+	opts = opts or {}
+	if type(root) ~= "string" or type(dir) ~= "string" or root == "" or dir == "" then
 		return false
 	end
-	return vim.fs.normalize(dir) == vim.fs.normalize(root .. "/build")
+	local real_root = vim.uv.fs_realpath(root)
+	if not real_root then
+		return false
+	end
+	real_root = vim.fs.normalize(real_root)
+
+	local real_dir = vim.uv.fs_realpath(vim.fs.normalize(dir))
+	if not real_dir then
+		-- Missing dir: canonicalize the parent so `<root>/build` stays valid
+		-- before its first configure, without accepting `..` escapes.
+		local normalized = vim.fs.normalize(dir)
+		local parent = vim.fs.dirname(normalized)
+		if parent == normalized then
+			return false
+		end
+		local real_parent = vim.uv.fs_realpath(parent)
+		if not real_parent then
+			return false
+		end
+		real_dir = vim.fs.normalize(vim.fs.joinpath(real_parent, vim.fs.basename(normalized)))
+	end
+	real_dir = vim.fs.normalize(real_dir)
+
+	if real_dir == real_root or real_dir:sub(1, #real_root + 1) ~= real_root .. "/" then
+		return false
+	end
+	-- Legacy API contract: without opts, only <root>/build. Callers that know
+	-- about preset/kind directories opt in explicitly.
+	if not opts.require_cache and not opts.allow_nested then
+		if real_dir ~= vim.fs.joinpath(real_root, "build") then
+			return false
+		end
+	end
+	if opts.require_cache and vim.fn.filereadable(real_dir .. "/CMakeCache.txt") == 0 then
+		return false
+	end
+	return true
 end
 
 --- Reject roots that must never be cleaned (/, $HOME, non-CMake dirs).
@@ -924,11 +963,14 @@ end
 --- Clean a CMake project's build dir (validated + confirmed, never arbitrary).
 ---@param root string
 ---@param on_done? fun(ok: boolean)
----@param opts? table { force?: boolean } skip the confirmation prompt (tests/scripts)
+---@param opts? table { force?: boolean, build_dir?: string, preset_dir?: boolean }
+---   force = skip the confirmation prompt (tests/scripts); build_dir defaults to
+---   <root>/build; preset_dir allows a CMake preset binaryDir that is not named
+---   build/build-<kind> (still contained in root and required to have a cache).
 function M.cmake_clean(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
-	local build_dir = root .. "/build"
+	local build_dir = opts.build_dir or (root .. "/build")
 
 	local token = begin_operation("clean")
 	if not token then
@@ -946,21 +988,24 @@ function M.cmake_clean(root, on_done, opts)
 		finish(false)
 		return
 	end
-	if not M.validate_clean_dir(root, build_dir) then
-		notify("refusing to clean: " .. build_dir .. " is not <root>/build", vim.log.levels.ERROR)
-		finish(false)
-		return
-	end
 	if vim.fn.isdirectory(build_dir) == 0 then
 		notify("nothing to clean (" .. build_dir .. " does not exist)")
 		finish(true)
 		return
 	end
-	if vim.fn.filereadable(build_dir .. "/CMakeCache.txt") == 0 then
+	if not M.validate_clean_dir(root, build_dir, { require_cache = true }) then
 		notify(
-			"refusing to clean: "
-				.. build_dir
-				.. " has no CMakeCache.txt (not a CMake build directory)",
+			"refusing to clean: " .. build_dir .. " is not a safe CMake build directory under " .. root,
+			vim.log.levels.ERROR
+		)
+		finish(false)
+		return
+	end
+	local dir_name = vim.fs.basename(vim.fs.normalize(build_dir))
+	local kind_named = dir_name == "build" or dir_name:match("^build%-[%w_%-]+$") ~= nil
+	if not kind_named and not opts.preset_dir then
+		notify(
+			"refusing to clean: " .. build_dir .. " is not build/build-<kind> (pass a preset build dir instead)",
 			vim.log.levels.ERROR
 		)
 		finish(false)
