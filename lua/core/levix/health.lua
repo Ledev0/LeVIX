@@ -110,6 +110,19 @@ function M.check()
 			if vim.env.LEVIX_PROFILE and vim.env.LEVIX_PROFILE ~= "" then
 				vim.health.info("LEVIX_PROFILE=" .. vim.env.LEVIX_PROFILE)
 			end
+			-- Profile-owned tool report: only loaded when the profile is active,
+			-- so the inactive gate stays intact.
+			if active == "cpp-overkill" then
+				local ok_tool_health, tool_health = pcall(require, "core.levix.profiles.cpp_overkill.health")
+				if ok_tool_health and type(tool_health.check) == "function" then
+					local ok_check, err = pcall(tool_health.check)
+					if not ok_check then
+						vim.health.error("cpp-overkill tool section failed: " .. tostring(err))
+					end
+				elseif not ok_tool_health then
+					vim.health.error("cpp-overkill health module failed to load: " .. tostring(tool_health))
+				end
+			end
 		end
 	end
 

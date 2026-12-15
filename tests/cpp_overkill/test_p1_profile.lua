@@ -50,7 +50,9 @@ local function run_child(profile_env, pre_cmd)
 		"if hok then hooks = #list end",
 		'print("PROBE active=" .. active',
 		'  .. " loaded=" .. tostring(package.loaded["core.levix.profiles.cpp_overkill"] ~= nil)',
+		'  .. " tools=" .. tostring(package.loaded["core.levix.profiles.cpp_overkill.tools"] ~= nil)',
 		'  .. " cmd=" .. vim.fn.exists(":LeVIXProfile")',
+		'  .. " doctor=" .. vim.fn.exists(":LeVIXCppDoctor")',
 		'  .. " hooks=" .. hooks',
 		'  .. " gvar=" .. tostring(vim.g.levix_active_profile))',
 	}, "\n")
@@ -192,6 +194,8 @@ harness.test("startup with the profile off loads nothing and installs nothing", 
 	harness.truthy(probe ~= "", "probe did not run: " .. output:sub(-400))
 	harness.truthy(probe:match("active=nil") ~= nil, "no profile may be active: " .. probe)
 	harness.truthy(probe:match("loaded=false") ~= nil, "profile module must not load: " .. probe)
+	harness.truthy(probe:match("tools=false") ~= nil, "tool registry must not load: " .. probe)
+	harness.truthy(probe:match("doctor=0") ~= nil, "doctor command must not exist: " .. probe)
 	harness.truthy(probe:match("hooks=0") ~= nil, "no profile hooks may exist: " .. probe)
 	harness.truthy(probe:match("cmd=2") ~= nil, ":LeVIXProfile must still exist: " .. probe)
 	harness.truthy(probe:match("gvar=nil") ~= nil, "status variable must stay unset: " .. probe)
@@ -202,6 +206,8 @@ harness.test("startup with LEVIX_PROFILE=cpp-overkill activates the profile", fu
 	harness.eq(code, 0, "child startup failed: " .. output:sub(-400))
 	harness.truthy(probe:match("active=cpp%-overkill") ~= nil, "env must activate: " .. probe)
 	harness.truthy(probe:match("loaded=true") ~= nil, "profile module must load: " .. probe)
+	harness.truthy(probe:match("tools=false") ~= nil, "tool registry stays lazy until used: " .. probe)
+	harness.truthy(probe:match("doctor=2") ~= nil, "doctor command must exist: " .. probe)
 	harness.truthy(probe:match("hooks=1") ~= nil or probe:match("hooks=[2-9]") ~= nil, "hooks must exist: " .. probe)
 	harness.truthy(probe:match("gvar=cpp%-overkill") ~= nil, "status variable: " .. probe)
 end)

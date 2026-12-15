@@ -9,8 +9,20 @@ local M = {}
 
 local state = {
 	group = nil,
+	commands = {}, -- user commands created by setup()
 	keymaps = {}, -- { bufnr = integer, modes = string[], lhs = string }
 	buffers = {}, -- bufnr -> true
+}
+
+-- Commands that exist only while the profile is active.
+local COMMANDS = {
+	{
+		name = "LeVIXCppDoctor",
+		desc = "C++ Overkill: tool versions, missing tools and install hints",
+		run = function()
+			require("core.levix.profiles.cpp_overkill.doctor").open()
+		end,
+	},
 }
 
 local function on_filetype(args)
@@ -27,6 +39,10 @@ function M.setup()
 		callback = on_filetype,
 		desc = "LeVIX cpp-overkill: per-buffer setup",
 	})
+	for _, command in ipairs(COMMANDS) do
+		vim.api.nvim_create_user_command(command.name, command.run, { desc = command.desc })
+		state.commands[#state.commands + 1] = command.name
+	end
 end
 
 --- Create a buffer-local keymap owned by the profile. Teardown removes it.
@@ -69,6 +85,10 @@ end
 
 --- Remove every hook this profile installed. Safe to call when not set up.
 function M.teardown()
+	for _, name in ipairs(state.commands) do
+		pcall(vim.api.nvim_del_user_command, name)
+	end
+	state.commands = {}
 	if state.group then
 		pcall(vim.api.nvim_del_augroup_by_id, state.group)
 		state.group = nil
