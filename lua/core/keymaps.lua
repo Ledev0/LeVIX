@@ -94,7 +94,34 @@ keymap("n", "<leader>tf", "<cmd>ToggleTerm direction=float<CR>", { desc = "Termi
 --  File Explorer
 -- ============================================================
 keymap("n", "<leader>o", function()
-	require("core.levix.oil").toggle()
+	local oil = require("oil")
+
+	-- Close the sidebar and drop its split when Oil is focused.
+	if oil.get_current_dir() then
+		local win = vim.api.nvim_get_current_win()
+		oil.close()
+		if vim.api.nvim_win_is_valid(win) and #vim.api.nvim_list_wins() > 1 then
+			vim.api.nvim_win_close(win, true)
+		end
+		return
+	end
+
+	-- Close an existing sidebar from the editor window too.
+	for _, win in ipairs(vim.api.nvim_list_wins()) do
+		if vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "oil" then
+			vim.api.nvim_win_close(win, true)
+			return
+		end
+	end
+
+	-- Open a left sidebar next to the editor.
+	vim.cmd("topleft vsplit")
+	vim.cmd("vertical resize 34")
+	local win = vim.api.nvim_get_current_win()
+	vim.wo[win].number = false
+	vim.wo[win].relativenumber = false
+	vim.wo[win].signcolumn = "no"
+	oil.open()
 end, { desc = "Toggle Oil File Explorer" })
 
 -- ============================================================
