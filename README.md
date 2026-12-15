@@ -45,6 +45,7 @@ Loading order:
 | `commands.lua` | `:LeVIXUpdate`, `:LeVIXNewWeb`, `:LeVIXTransparency`, startup update check |
 | `levix/health.lua` | `:checkhealth core.levix` implementation |
 | `levix/newweb.lua` | `:LeVIXNewWeb` scaffolding logic |
+| `levix/oil.lua` | Shared Oil sidebar: open at a directory, toggle, close without closing the last window |
 | `levix/transparency.lua` | Background transparency — clears hl-group backgrounds (Normal, floats, chrome) so the host terminal (e.g. foot) shows through; re-applies on `ColorScheme`/`UIEnter` |
 
 ### Settings (`core/options.lua`)
@@ -314,7 +315,7 @@ Creates a frontend project scaffold. Implementation in `lua/core/levix/newweb.lu
 6. Validates `index.html` contains a `<!DOCTYPE>` declaration
 7. Checks if `stylelint-config-standard` is installed globally (npm), warns if missing
 8. Switches Neovim cwd to the new project
-9. Opens Oil file explorer at the project directory
+9. Opens `index.html` in the editor pane and the project root in the Oil sidebar beside it
 10. Prints a summary with available LeVIX features (Emmet, format, lint, LSP)
 
 On any failure LeVIX reports one clear error and removes only the directory this invocation created; a pre-existing project directory is rejected and never deleted.

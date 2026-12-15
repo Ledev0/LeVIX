@@ -108,16 +108,23 @@ test("control scaffold creates all eight frontend template files", function()
 	}
 
 	local real_cwd = vim.fn.getcwd()
-	local real_cmd = vim.cmd
-	vim.cmd = function() end
+	local real_oil = package.loaded["core.levix.oil"]
+	local opened
+	package.loaded["core.levix.oil"] = {
+		open = function(dir)
+			opened = dir
+			return vim.api.nvim_get_current_win()
+		end,
+	}
 	vim.fn.chdir(cwd)
 	local ok, result = pcall(newweb.new_web_project, "site")
+	package.loaded["core.levix.oil"] = real_oil
 	vim.fn.chdir(real_cwd)
-	vim.cmd = real_cmd
 
 	eq(ok, true, "control scaffold raised: " .. tostring(result))
 	eq(result, true, "control scaffold did not report success")
 	eq(#errors(), 0, "successful scaffold must not emit errors")
+	eq(opened, cwd .. "/site", "scaffold must open the Oil sidebar at the project root")
 	for _, file in ipairs(files) do
 		eq(
 			vim.fn.filereadable(cwd .. "/site/" .. file),
@@ -125,6 +132,47 @@ test("control scaffold creates all eight frontend template files", function()
 			"expected scaffolded file: " .. file
 		)
 	end
+end)
+
+test("successful scaffold opens index.html in the editor beside Oil", function()
+	notifications = {}
+	local cwd = tmpdir("newweb-index")
+	local templates = vim.fn.stdpath("config") .. "/templates/frontend"
+	local files = {
+		"index.html",
+		"style.css",
+		"script.js",
+		"package.json",
+		".prettierrc.json",
+		".eslintrc.json",
+		".stylelintrc.json",
+		".gitignore",
+	}
+
+	local real_cwd = vim.fn.getcwd()
+	local real_oil = package.loaded["core.levix.oil"]
+	local opened, sidebar
+	package.loaded["core.levix.oil"] = {
+		open = function(dir)
+			opened = dir
+			vim.cmd("vsplit")
+			sidebar = vim.api.nvim_get_current_win()
+			return sidebar
+		end,
+	}
+	vim.fn.chdir(cwd)
+	local ok, result = pcall(newweb.new_from_template, templates, "site", "Test", files)
+	local current_buf = vim.api.nvim_buf_get_name(0)
+	local current_win = vim.api.nvim_get_current_win()
+	package.loaded["core.levix.oil"] = real_oil
+	vim.fn.chdir(real_cwd)
+	vim.cmd("only")
+
+	eq(ok, true, "scaffold raised: " .. tostring(result))
+	eq(result, true, "scaffold did not report success")
+	eq(opened, cwd .. "/site", "Oil must open at the project root")
+	truthy(current_buf:match("site/index%.html$"), "index.html must open in the editor")
+	truthy(current_win ~= sidebar, "the editor pane must have focus after scaffolding")
 end)
 
 for _, dir in ipairs(temp_dirs) do

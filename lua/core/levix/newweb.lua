@@ -224,7 +224,20 @@ function M.new_from_template(template_dir, project_name, project_type, files_to_
 	-- chdir, not vim.cmd("cd " .. path): project name is user input and must
 	-- never be interpreted as command syntax.
 	vim.fn.chdir(project_path)
-	vim.cmd("Oil")
+
+	-- Open the project beside the editor: index.html in the edit pane and the
+	-- project root in the Oil sidebar. Buffer assignment (instead of :edit)
+	-- never discards an unsaved buffer that was open before scaffolding.
+	local editor_win = vim.api.nvim_get_current_win()
+	local oil_win = require("core.levix.oil").open(project_path)
+	local index_path = project_path .. "/index.html"
+	if editor_win ~= oil_win and vim.api.nvim_win_is_valid(editor_win) and vim.fn.filereadable(index_path) == 1 then
+		local index = vim.fn.bufadd(index_path)
+		vim.fn.bufload(index)
+		vim.bo[index].buflisted = true
+		vim.api.nvim_win_set_buf(editor_win, index)
+		vim.api.nvim_set_current_win(editor_win)
+	end
 
 	print_summary(project_name, project_path, project_type, npm_needed, npm_command)
 	return true
