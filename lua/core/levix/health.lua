@@ -91,6 +91,28 @@ function M.check()
 		end
 	end
 
+	vim.health.start("LeVIX — Profiles")
+	do
+		local ok_profiles, profiles = pcall(require, "core.levix.profiles")
+		if not ok_profiles then
+			vim.health.error("profiles framework failed to load: " .. tostring(profiles))
+		else
+			local active = profiles.active()
+			if active then
+				vim.health.ok("active profile: " .. active)
+			else
+				vim.health.info("no profile active — base LeVIX behavior")
+			end
+			local names = profiles.names()
+			if #names > 0 then
+				vim.health.info("available profiles: " .. table.concat(names, ", "))
+			end
+			if vim.env.LEVIX_PROFILE and vim.env.LEVIX_PROFILE ~= "" then
+				vim.health.info("LEVIX_PROFILE=" .. vim.env.LEVIX_PROFILE)
+			end
+		end
+	end
+
 	vim.health.start("LeVIX — Runtime")
 	if vim.fn.has("nvim-0.12") == 1 then
 		vim.health.ok("Neovim version >= 0.12")
