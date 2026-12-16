@@ -8,7 +8,7 @@ Each entry records what was done and the evidence. A phase is `done` only when i
 | P0 | done | `main` d18f684, ed78aa1 | `tests/run_all.sh` 77 passed, 0 failed, 0 skipped; syntax check 52 files, 0 failed; `git diff --check` clean | 2026-12-15 |
 | P1 | done | `main` 2994f01..e9ee5a8 | `tests/run_all.sh` 90 passed, 0 failed, 0 skipped; inactive gate: `nvim -u init.lua` child loads no profile module and installs no hooks; startup median 61.54 ms with the profile off | 2026-12-15 |
 | P2 | done | `main` fcb345e..f99c9bd | `tests/run_all.sh` 104 passed, 0 failed, 0 skipped; syntax check 59 files, 0 failed; `:checkhealth core.levix` lists 35 tools incl. `tree-sitter`; startup median 59.04 ms with the profile off | 2026-12-15 |
-| P3 | todo | | | |
+| P3 | done | `main` 9cffd73..8f025ec | `tests/run_all.sh` 152 passed, 0 failed, 0 skipped; syntax check 68 files, 0 failed; `git diff --check` clean; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`) | 2026-12-16 |
 | P4 | todo | | | |
 | P5 | todo | | | |
 | P6 | todo | | | |
@@ -155,7 +155,55 @@ LeVIX — C++ Overkill Tools ~
 
 Startup budget (profile off, median of 10 `--startuptime` runs): 59.04 ms (min 54.44, max 126.93), versus 61.54 ms after P1 and 92.95 ms baseline. No new startup work: `tools.lua` is only loaded on demand.
 
-### P3 — (not started)
+### P3 — Presets, build kinds, multiple build directories
+
+* Task 3.0 (`9cffd73` — `fix(cpp): harden clean-dir validation`): hardened `validate_clean_dir` in `lua/core/levix/cpp/build.lua` using `vim.uv.fs_realpath`, root containment, missing-parent canonicalization for pre-configure `<root>/build`, and explicit `opts.allow_nested` / `opts.require_cache`. `tests/cpp_overkill/test_p3_clean.lua`: 7 passed, 0 failed, 0 skipped.
+* Task 3.1 (`25aa8fb` — `feat(cpp-overkill): presets reader`): pure `lua/core/levix/profiles/cpp_overkill/presets.lua` reading `CMakePresets.json` + `CMakeUserPresets.json` (`include`, `inherits`, `hidden`, host-OS conditions, path/env macros, unknown macros marked `unresolved`, schema/explicit `cmake_minimum`). `tests/cpp_overkill/test_p3_presets.lua`: 9 passed, 0 failed, 0 skipped.
+* Task 3.2 (`fc06c66` — `feat(cpp-overkill): build kinds`): pure `lua/core/levix/profiles/cpp_overkill/kinds.lua` mapping 7 kinds (`debug`, `release`, `relwithdebinfo`, `asan`, `tsan`, `msan`, `coverage`) to dedicated build dirs (`build` for `debug`, `build-<kind>` for others) and cache variables, enforcing `asan`+`tsan` conflict, Clang-only `msan`, and compiler-specific `coverage` flags. `tests/cpp_overkill/test_p3_kinds.lua`: 8 passed, 0 failed, 0 skipped.
+* Tasks 3.3 & 3.5 (`00cb17e` — `feat(cpp-overkill): context and pickers`):
+  * `lua/core/levix/profiles/cpp_overkill/state.lua`: persisted per-root context in `stdpath("state")/levix/cpp_state.json` with safe one-time migration from legacy `cpp-overkill.json` (never overwriting existing `cpp_state.json` entries).
+  * `lua/core/levix/profiles/cpp_overkill/context.lua`: per-root `{ root, preset?, kind, target?, build_dir }` context, `User LeVIXCppContextChanged` event, fail-closed on-demand async CMake minimum-version verification (with `probe_epoch`/`pick_seq`/entry-snapshot stale-callback guards), compiler-aware `msan`/`coverage` enforcement (respecting `CMakeCache.txt` and explicitly configuring Clang compilers on fresh `msan` builds), restart-safe target discovery from `CMakeCache.txt` + generator metadata with `build_dir` realpath containment, and `:LeVIXCppPreset`, `:LeVIXCppKind`, `:LeVIXCppTarget` pickers.
+  * `lua/core/levix/profiles/cpp_overkill/init.lua`: registers context commands, `<leader>bp`/`<leader>bk`/`<leader>bt` buffer-local keymaps (R13 conflict-checked), and resolver install/uninstall.
+  * Fail-before (`tests/cpp_overkill/test_p3_context.lua`): `6 passed, 9 failed, 0 skipped` (legacy `cpp-overkill.json` path, missing migration, unverified preset bypass, missing `msan` GCC refusal, 0 targets when `build.last == nil`).
+  * Pass-after (`tests/cpp_overkill/test_p3_context.lua`): `15 passed, 0 failed, 0 skipped`.
+* Tasks 3.4 & 3.6 (`8f025ec` — `feat(cpp-overkill): context-aware build and clean`):
+  * `lua/core/levix/cpp/build.lua` & `lua/core/levix/cpp/init.lua`: optional `context_resolver` hook (`set_context_resolver`), `cmake_configure` (`--preset` or `-S`/`-B` + deterministic sorted `-D` flags on fresh caches), `cmake_build` (`--build --preset` or `build_dir`), target preference in `resolve_exe`, and hardened `is_direct_kind_dir` requiring direct `build`/`build-<kind>` children under `root` unless `opts.preset_dir = true` (still checked by `validate_clean_dir`).
+  * `tests/helpers/fixtures.lua` (`cmake_presets`), `tests/cpp_overkill/test_p1_profile.lua` (`modules=0` inactive-profile check), `tests/cpp_overkill/test_p3_build.lua`.
+  * Fail-before (`tests/cpp_overkill/test_p3_build.lua`): `8 passed, 1 failed, 0 skipped` (`clean rejects nested build-kind dirs unless validated as preset dirs`).
+  * Pass-after (`tests/cpp_overkill/test_p3_build.lua`): `9 passed, 0 failed, 0 skipped`; `tests/cpp/test_cpp.lua`: `53 passed, 0 failed, 0 skipped`.
+* Task 3.7 (docs & P3 gate): updated `README.md` and this ledger; ran full gate below.
+
+P3 gate evidence (on `main`):
+
+```
+$ tests/run_all.sh
+tests/core/test_health.lua                             1 passed   0 failed   0 skipped
+tests/core/test_newweb.lua                             2 passed   0 failed   0 skipped
+tests/core/test_runner.lua                             2 passed   0 failed   0 skipped
+tests/core/test_update.lua                             4 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p0_fixtures.lua                6 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p0_harness.lua                 5 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p0_syntax_check.lua            3 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p1_profile.lua                13 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p2_doctor.lua                  4 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p2_tools.lua                  11 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p3_build.lua                   9 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p3_clean.lua                   7 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p3_context.lua                15 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p3_kinds.lua                   8 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p3_presets.lua                 9 passed   0 failed   0 skipped
+TOTAL                                                152 passed   0 failed   0 skipped
+run_all: OK
+
+$ nvim --headless -u NONE -l tests/helpers/syntax_check.lua
+syntax check: 68 files, 0 failed
+
+$ git diff --check
+(no output)
+
+$ LEVIX_PROFILE= nvim --headless -u tests/minimal_init.lua -l tests/cpp_overkill/test_p1_profile.lua
+P1 profile tests: 13 passed, 0 failed, 0 skipped
+```
 
 ## Blockers
 
@@ -181,3 +229,8 @@ Startup budget (profile off, median of 10 `--startuptime` runs): 59.04 ms (min 5
 - (2026-12-15) Registry entries carry extra fields beyond the spec (`label`, `missing_level`, `resolve`) so health severity and Mason-installed tools are data-driven rather than special-cased in health/doctor. `lld` accepts `ld.lld` (Ubuntu installs no plain `lld` binary), `fd` accepts `fdfind`, `cmake-format` accepts `gersemi`.
 - (2026-12-15) P2 tests are split into `test_p2_tools.lua` (pure registry/parsing/probing) and `test_p2_doctor.lua` (command/float/health) so each commit is self-contained and testable: the registry commit has no dependency on the doctor module, and the doctor commit carries its own tests.
 - (2026-12-15) The async doctor test replaces `tools.probe_all` with a scheduled stub instead of probing the host toolchain, keeping the test deterministic and independent of which tools are installed.
+- (2026-12-16) `state.lua` uses `stdpath("state")/levix/cpp_state.json` per spec section 4.5 and migrates any legacy `cpp-overkill.json` entries on load without overwriting existing `cpp_state.json` keys.
+- (2026-12-16) CMake minimum-version checks in `context.lua` are fail-closed and verified on demand via an async single-tool `tools.probe({ cmake_def }, ...)` cached locally (leaving `tools.results` untouched for `:LeVIXCppDoctor`), with epoch/sequence guards dropping stale callbacks.
+- (2026-12-16) `context.targets(ctx)` discovers declared targets from `CMakeCache.txt` + generator metadata even when `build.last` is nil (after restarts), while validating `CMAKE_HOME_DIRECTORY`/`CMAKE_CACHEFILE_DIR` (when present) and realpath containment in `ctx.build_dir`.
+- (2026-12-16) `cmake_clean` requires direct-child `build`/`build-<kind>` directories under `root` via `is_direct_kind_dir` unless `opts.preset_dir = true` is explicitly set (still gated by `validate_clean_dir` with `require_cache = true`).
+- (2026-12-16) Note for sandboxed runs: `tests/run_all.sh` needs writable `~/.local/share/nvim/lazy` (for `test_p1_profile.lua` `nvim -u init.lua` child probes), `~/.gnupg` (for `test_update.lua` GPG-signed commits), and `~/.cache/ccache` (unless `CCACHE_DISABLE=1` is set). Running `tests/run_all.sh` outside the sandbox passes 152/152.

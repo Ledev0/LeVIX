@@ -47,10 +47,14 @@ Loading order:
 | `levix/health.lua` | `:checkhealth core.levix` implementation |
 | `levix/newweb.lua` | `:LeVIXNewWeb` scaffolding logic |
 | `levix/profiles/init.lua` | Profile framework: registry, activation order (`LEVIX_PROFILE` → `vim.g.levix_profile` → `:LeVIXProfile`), rollback on failure, `User LeVIXProfileChanged` |
-| `levix/profiles/cpp_overkill/init.lua` | `cpp-overkill` profile skeleton: FileType hooks, teardown contract, tracked buffer keymaps |
+| `levix/profiles/cpp_overkill/init.lua` | `cpp-overkill` profile skeleton: FileType hooks, teardown contract, tracked buffer keymaps, context commands |
 | `levix/profiles/cpp_overkill/tools.lua` | Tool registry: detection, version patterns, minimum versions, install hints, async cached probe |
 | `levix/profiles/cpp_overkill/doctor.lua` | `:LeVIXCppDoctor` float, updates when the background probe finishes |
 | `levix/profiles/cpp_overkill/health.lua` | C++ Overkill section in `:checkhealth core.levix` (active profile only) |
+| `levix/profiles/cpp_overkill/presets.lua` | Pure CMakePresets reader: include/inherits/hidden/conditions/macros, never runs CMake |
+| `levix/profiles/cpp_overkill/kinds.lua` | Build kinds → isolated build dir + CMake cache variables (sanitizers, coverage) |
+| `levix/profiles/cpp_overkill/context.lua` | Active per-root `{ preset, kind, target, build_dir }` plus pickers and the core resolver hook |
+| `levix/profiles/cpp_overkill/state.lua` | Persisted per-root context in `stdpath("state")`; corrupt files degrade to defaults |
 | `levix/transparency.lua` | Background transparency — clears hl-group backgrounds (Normal, floats, chrome) so the host terminal (e.g. foot) shows through; re-applies on `ColorScheme`/`UIEnter` |
 
 ### Settings (`core/options.lua`)
@@ -371,7 +375,7 @@ Activates an opt-in feature set (implemented in `lua/core/levix/profiles/`).
 - Unknown names notify once and never raise; a profile whose `setup()` fails is rolled back and leaves nothing active.
 - **Inactive contract:** with no profile active, no `core.levix.profiles.<name>` module is loaded and no hooks (autocmds, commands, keymaps) are installed. The base config behaves exactly as before.
 - `:checkhealth core.levix` has a "Profiles" section listing the active and available profiles.
-- Available today: `cpp-overkill` (profile skeleton + tool registry/doctor — presets, tuned clangd, tests, analysis and scaffolding arrive in later phases).
+- Available today: `cpp-overkill` (tool registry/doctor + CMake presets, build kinds and multiple build dirs — tuned clangd, tests, analysis and scaffolding arrive in later phases).
 
 ### `:LeVIXCppDoctor`
 
@@ -381,6 +385,34 @@ Available while the `cpp-overkill` profile is active: opens a floating report of
 - Missing/old tools list the features they disable and the install command for the host package manager (or a Mason/upstream hint where no package exists).
 - Versions come from an asynchronous `vim.system` probe (2 s timeout per tool, stdout and stderr both parsed) cached for the session — opening the report never blocks the UI. The float shows `Probing tools…` and refreshes itself when the probe finishes; `:checkhealth core.levix` prints a "reopen in a moment" note when versions are still pending.
 - `q` or `<Esc>` closes the float; `:LeVIXCppDoctor` reopens it from the session cache.
+
+### CMake presets, build kinds and the active context
+
+While `cpp-overkill` is active, LeVIX keeps one context per project root: an optional configure preset, a build kind (default `debug`), a target, and the resulting build dir. The context is persisted in `stdpath("state")/levix/cpp_state.json` (automatically migrating legacy `cpp-overkill.json` entries without overwriting existing state) and every change fires `User LeVIXCppContextChanged` with the resolved context as `data`. With the profile off, the C++ module is unchanged and every project uses `<root>/build`.
+
+| Command | Behavior |
+|---|---|
+| `:LeVIXCppPreset` | Pick a visible configure preset from `CMakePresets.json` + `CMakeUserPresets.json` (user presets override project presets, `include`/`inherits`/`hidden`/host-OS conditions honored). Picking a preset clears the kind-only mode and uses the preset's resolved `binaryDir`. |
+| `:LeVIXCppKind` | Pick `debug`, `release`, `relwithdebinfo`, `asan`, `tsan`, `msan` or `coverage`; leaves preset mode. |
+| `:LeVIXCppTarget` | Pick the executable used by run/debug from the existing target resolver (Ninja edges / `link.txt`) for the active build dir (also works across restarts when `CMakeCache.txt` and target metadata exist); no guessing. |
+
+Keymaps on C/C++ buffers: `<leader>bp` preset, `<leader>bk` kind, `<leader>bt` target.
+
+Preset builds use `cmake --preset <name>` and `cmake --build --preset <build preset>` when a matching build preset exists; otherwise CMake builds the resolved `binaryDir` directly. Minimum CMake version requirements (`cmakeMinimumRequired` and preset schema version) are verified on demand via async probing and are never silently bypassed: if CMake is missing, its version is unknown, or it is older than required, presets are refused with a clear warning and the kind build dir is used instead. Presets with unknown macros are flagged `unresolved` and refused rather than silently expanded. A `binaryDir` outside the project root is refused.
+
+Kinds map to dedicated build dirs and cache variables, so trees never overwrite each other:
+
+| Kind | Build dir | Cache variables |
+|---|---|---|
+| `debug` (default) | `<root>/build` | `CMAKE_BUILD_TYPE=Debug` |
+| `release` | `<root>/build-release` | `CMAKE_BUILD_TYPE=Release` |
+| `relwithdebinfo` | `<root>/build-relwithdebinfo` | `CMAKE_BUILD_TYPE=RelWithDebInfo` |
+| `asan` | `<root>/build-asan` | Debug + `-fsanitize=address,undefined -fno-omit-frame-pointer` in C/C++/linker flags |
+| `tsan` | `<root>/build-tsan` | Debug + `-fsanitize=thread` (cannot combine with asan) |
+| `msan` | `<root>/build-msan` | Debug + `-fsanitize=memory -fsanitize-memory-track-origins` (clang only; refuses GCC and configures Clang compilers on fresh caches) |
+| `coverage` | `<root>/build-coverage` | Debug + `--coverage` (gcc) or `-fprofile-instr-generate -fcoverage-mapping` (clang), matching the cached/configured/available compiler |
+
+`CMAKE_BUILD_TYPE` and kind cache variables are only injected into a fresh cache, preserving the existing "never override a configured tree" rule. Cleaning removes only the active context dir: a direct `build`/`build-<kind>` directory under the root (nested `build-<kind>` dirs are rejected), or an explicitly validated preset `binaryDir` (realpath inside the root, no symlink escape, must contain `CMakeCache.txt`).
 
 ### Startup Update Check
 
@@ -406,11 +438,11 @@ A dedicated C++ workflow (first slice of C++ Overkill Mode) in `lua/core/levix/c
 
 | Command | Behavior |
 |---|---|
-| `:LeVIXCppConfigure` | Configure CMake (`-S <root> -B <root>/build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, Ninja when installed, `CMAKE_BUILD_TYPE=Debug` only on fresh caches) |
-| `:LeVIXCppBuild` | Build current project (auto-configures when the cache or `compile_commands.json` is missing; a single operation lock prevents overlapping configure/build/clean) |
-| `:LeVIXCppRun` | Build, then run — single-file in `~/.cache/nvim/levix/cpp/<hash>/`, CMake from `<build>/`; output in the shared LeVIX float (ENTER closes) |
-| `:LeVIXCppDebug` | Build, then debug the selected/verified binary with codelldb (stops on entry) |
-| `:LeVIXCppClean` | Clean `<root>/build` (requires `CMakeLists.txt`, refuses `/` and `$HOME`, needs UI confirmation, rejected while a build/configure is active) or the single-file cache dir |
+| `:LeVIXCppConfigure` | Configure CMake (`-S <root> -B <root>/build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, Ninja when installed, `CMAKE_BUILD_TYPE=Debug` only on fresh caches). With `cpp-overkill` active, uses the active preset (`cmake --preset`) or kind build dir/cache variables instead. |
+| `:LeVIXCppBuild` | Build current project (auto-configures when the cache or `compile_commands.json` is missing; a single operation lock prevents overlapping configure/build/clean). Profile contexts build their own preset/kind dir and `cmake --build --preset` when available. |
+| `:LeVIXCppRun` | Build, then run — single-file in `~/.cache/nvim/levix/cpp/<hash>/`, CMake from the active context build dir; output in the shared LeVIX float (ENTER closes) |
+| `:LeVIXCppDebug` | Build, then debug the selected/verified binary with codelldb (stops on entry); a target picked with `:LeVIXCppTarget` is preferred |
+| `:LeVIXCppClean` | Clean the active build dir (`<root>/build` by default; `build-<kind>` or a preset `binaryDir` when the profile context selects one). Requires `CMakeLists.txt`, refuses `/`, `$HOME`, paths outside the root and dirs without `CMakeCache.txt`, needs UI confirmation, rejected while a build/configure is active. Single-file mode cleans the cache dir. |
 
 Keymaps (buffer-local, C/C++ buffers): `<leader>bc` configure, `<leader>bb` build, `<leader>br` build & run, `<leader>bd` build & debug, `<leader>bx` clean.
 
@@ -420,7 +452,7 @@ Keymaps (buffer-local, C/C++ buffers): `<leader>bc` configure, `<leader>bb` buil
 
 ### CMake mode
 
-`CMakeLists.txt` detected by walking upward; dedicated `<root>/build` dir preserved across builds (generator/build type never overridden once a cache exists). After a build the module reads executable target paths from the generated build system (Ninja `EXECUTABLE_LINKER` edges or CMake `link.txt`) and resolves them to runnable files (including custom runtime output dirs). The build tree is walked without a depth limit, so targets nested deeply in the source tree are found; inside any `CMakeFiles/` directory only `*.dir` children are inspected, while `_deps/`, `Testing/`, `.git/` and other scaffolding are skipped. A single verified match is used directly; multiple matches open a `vim.ui.select` picker (unchanged siblings are marked `[unchanged]`) instead of guessing. Libraries (`*.so*`, `*.a`, `*.o`), `CMakeFiles/`, `_deps/` and `Testing/` are ignored; candidates are sorted newest first.
+`CMakeLists.txt` detected by walking upward; dedicated `<root>/build` dir preserved across builds (generator/build type never overridden once a cache exists). With `cpp-overkill` active the active context can select a `CMakePresets.json` `binaryDir` or a `build-<kind>` dir instead, so several trees coexist; the default `debug` kind still uses `<root>/build` and the profile-off behavior is byte-for-byte the legacy path. After a build the module reads executable target paths from the generated build system (Ninja `EXECUTABLE_LINKER` edges or CMake `link.txt`) and resolves them to runnable files (including custom runtime output dirs). The build tree is walked without a depth limit, so targets nested deeply in the source tree are found; inside any `CMakeFiles/` directory only `*.dir` children are inspected, while `_deps/`, `Testing/`, `.git/` and other scaffolding are skipped. A single verified match is used directly; multiple matches open a `vim.ui.select` picker (unchanged siblings are marked `[unchanged]`) instead of guessing. Libraries (`*.so*`, `*.a`, `*.o`), `CMakeFiles/`, `_deps/` and `Testing/` are ignored; candidates are sorted newest first.
 
 When target metadata exists, only executables it declares are accepted — a freshly touched helper script is not treated as a build output. Only when the generator exposes no target metadata at all does LeVIX fall back to artifacts modified after the build started. When neither source yields an executable, LeVIX reports the limitation and refuses to run/debug an unverified executable rather than falling back to the newest file.
 
@@ -433,6 +465,8 @@ Build output appears in a floating window clamped to the editor dimensions (bord
 `nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua` — 53 headless checks (detection incl. headers and case-insensitive extensions, paths with spaces, C/C++ command construction, spawn failures without tracebacks, operation-lock rejection/release incl. internal configure and clean cancellation, failed build never reaching the run path, real C and C++ build+run binary identity, exact debugger binary, target-aware Ninja/link.txt selection with unchanged siblings and unverifiable-artifact refusal, nested Makefile targets at arbitrary depth, real CMake targets at depths 2/4/6 with both generators on first and no-op rebuilds, a real failing link producing an undefined-reference quickfix, declared-target-only selection when metadata exists, float geometry bounds, quickfix, ambiguous executables and library filtering, clean safety incl. refusal paths, clangd args, real CMake configure/build and multi-target integration). The harness counts `skip()` only as skipped, asserts `passed + failed + skipped == total`, and rejects duplicate test names. Tool-dependent cases report `skip` with a reason when a binary is absent; temp dirs only, never user projects.
 
 Core module tests: `nvim --headless -u tests/minimal_init.lua -l tests/core/test_newweb.lua` (likewise `test_update.lua`, `test_health.lua`, `test_runner.lua`) — scaffold preflight/cleanup, update branch and space-in-path handling against a bare origin, tree-sitter health reporting, and F5 save/delegation behavior.
+
+Profile tests: `tests/cpp_overkill/test_p3_presets.lua` (pure reader), `test_p3_kinds.lua` (cache variables), `test_p3_clean.lua` (hardened clean paths), `test_p3_context.lua` (state, pickers, events, teardown) and `test_p3_build.lua` (real CMake preset/kind builds side by side). `tests/run_all.sh` runs every suite.
 
 ---
 
@@ -540,6 +574,9 @@ All keymaps are defined in a single file organized by group. Plugin files only h
 | `<leader>br` | Build & run |
 | `<leader>bd` | Build & debug |
 | `<leader>bx` | Clean build artifacts |
+| `<leader>bp` | Pick a CMake configure preset (`cpp-overkill`) |
+| `<leader>bk` | Pick the build kind (`cpp-overkill`) |
+| `<leader>bt` | Pick the target for run/debug (`cpp-overkill`) |
 
 ### Live Server (defined in `lua/plugins/live-server.lua`)
 
