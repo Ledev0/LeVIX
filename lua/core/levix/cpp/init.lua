@@ -4,6 +4,33 @@
 
 local M = {}
 
+-- Optional integration hook installed by the cpp-overkill profile. When unset
+-- (profile inactive) every command keeps its legacy <root>/build behavior.
+local context_resolver
+
+---@param resolver fun(project: table): table|nil
+function M.set_context_resolver(resolver)
+	context_resolver = resolver
+end
+
+local function resolve_project(project)
+	if not context_resolver or not project or project.kind ~= "cmake" then
+		return project
+	end
+	local ok, resolved = pcall(context_resolver, project)
+	if ok and type(resolved) == "table" then
+		return vim.tbl_extend("force", project, resolved)
+	end
+	return project
+end
+
+--- Internal: exposed for tests; commands use it through project_or_warn().
+---@param project table
+---@return table
+function M.resolve_project(project)
+	return resolve_project(project)
+end
+
 local function notify(msg, level, title)
 	vim.notify("LeVIX: " .. msg, level or vim.log.levels.INFO, { title = title or "LeVIX C++" })
 end
@@ -16,7 +43,9 @@ local function project_or_warn()
 		return nil
 	end
 	local project = require("core.levix.cpp.project").detect()
-	if not project then
+	if project then
+		project = resolve_project(project)
+	else
 		notify("not a buildable C/C++ source file (.c/.cpp/.cxx/.cc)", vim.log.levels.WARN)
 	end
 	return project
@@ -56,6 +85,15 @@ local function resolve_exe(project, on_pick)
 	end
 
 	local exes = selection.candidates
+	if project.target then
+		for _, exe in ipairs(exes) do
+			if exe.name == project.target then
+				on_pick(exe)
+				return
+			end
+		end
+		notify("selected target " .. project.target .. " is not in this build — pick another", vim.log.levels.WARN)
+	end
 	if #exes == 1 then
 		on_pick(exes[1])
 		return
@@ -84,6 +122,19 @@ local function run_exe(exe, cwd)
 	require("core.levix.runner").exec_cmd(vim.fn.shellescape(exe.path), cwd)
 end
 
+--- CMake options contributed by the active cpp-overkill context (profile).
+---@param project table
+---@return table
+local function cmake_opts(project)
+	return {
+		build_dir = project.build_dir,
+		configure_preset = project.configure_preset,
+		build_preset = project.build_preset,
+		cache_variables = project.cache_variables,
+		preset_dir = project.preset_dir,
+	}
+end
+
 --- Build the current project and hand the executable to `on_exe`.
 ---@param project table
 ---@param on_exe fun(exe: table)
@@ -91,12 +142,14 @@ local function build_then(project, on_exe)
 	local build = require("core.levix.cpp.build")
 
 	if project.kind == "cmake" then
+		local opts = cmake_opts(project)
+		opts.silent_success = true
 		build.cmake_build(project.root, function(ok)
 			if not ok then
 				return
 			end
 			resolve_exe(project, on_exe)
-		end, { silent_success = true })
+		end, opts)
 	else
 		build.build_single(project.source, function(binary)
 			if binary then
@@ -117,7 +170,7 @@ function M.configure()
 		notify("no CMakeLists.txt found — configure applies to CMake projects only", vim.log.levels.WARN)
 		return
 	end
-	require("core.levix.cpp.build").cmake_configure(project.root)
+	require("core.levix.cpp.build").cmake_configure(project.root, nil, cmake_opts(project))
 end
 
 function M.build()
@@ -127,7 +180,7 @@ function M.build()
 	end
 	local build = require("core.levix.cpp.build")
 	if project.kind == "cmake" then
-		build.cmake_build(project.root)
+		build.cmake_build(project.root, nil, cmake_opts(project))
 	else
 		build.build_single(project.source)
 	end
@@ -160,7 +213,11 @@ function M.clean()
 	end
 	local build = require("core.levix.cpp.build")
 	if project.kind == "cmake" then
-		build.cmake_clean(project.root)
+		local opts = cmake_opts(project)
+		build.cmake_clean(project.root, nil, {
+			build_dir = opts.build_dir,
+			preset_dir = opts.preset_dir,
+		})
 	else
 		build.clean_single(project.source)
 	end

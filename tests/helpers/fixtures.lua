@@ -74,6 +74,79 @@ function M.cmake_basic(dir)
 	return root
 end
 
+--- One CMake project with a preset file, an included hidden base preset, a user
+--- preset and matching build/test presets. Binary dirs are
+--- `<root>/build-<preset>`, so debug and release can coexist.
+---@param dir string
+---@return string root
+function M.cmake_presets(dir)
+	local root = assert_dir(dir)
+	local cmake = vim.list_extend({
+		"cmake_minimum_required(VERSION 3.21)",
+		"project(levix_presets LANGUAGES CXX)",
+		"",
+	}, CMAKE_HEADER)
+	cmake[#cmake + 1] = "add_executable(app main.cpp)"
+	write(root, "CMakeLists.txt", cmake)
+	write(root, "main.cpp", {
+		"#include <cstdio>",
+		"",
+		"int main() {",
+		'    std::puts("levix presets");',
+		"    return 0;",
+		"}",
+	})
+
+	write(root, "cmake/presets/base.json", vim.split(vim.json.encode({
+		version = 6,
+		configurePresets = {
+			{
+				name = "base",
+				hidden = true,
+				generator = "Ninja",
+				binaryDir = "${sourceDir}/build-${presetName}",
+				cacheVariables = { CMAKE_CXX_STANDARD = "17" },
+			},
+		},
+	}), "\n", { plain = true }))
+
+	write(root, "CMakePresets.json", vim.split(vim.json.encode({
+		version = 6,
+		cmakeMinimumRequired = { major = 3, minor = 21, patch = 0 },
+		include = { "cmake/presets/base.json" },
+		configurePresets = {
+			{ name = "debug", inherits = "base", displayName = "Debug", cacheVariables = { CMAKE_BUILD_TYPE = "Debug" } },
+			{ name = "release", inherits = "base", displayName = "Release", cacheVariables = { CMAKE_BUILD_TYPE = "Release" } },
+			{
+				name = "windows-only",
+				inherits = "base",
+				condition = { type = "equals", lhs = "${hostSystemName}", rhs = "Windows" },
+			},
+		},
+		buildPresets = {
+			{ name = "debug", configurePreset = "debug" },
+			{ name = "release", configurePreset = "release" },
+		},
+		testPresets = {
+			{ name = "debug", configurePreset = "debug" },
+		},
+	}), "\n", { plain = true }))
+
+	write(root, "CMakeUserPresets.json", vim.split(vim.json.encode({
+		version = 6,
+		configurePresets = {
+			{
+				name = "debug-user",
+				inherits = "debug",
+				displayName = "Debug (user)",
+				cacheVariables = { LEVIX_USER_PRESET = "1" },
+			},
+		},
+	}), "\n", { plain = true }))
+
+	return root
+end
+
 --- `add_subdirectory` chain: a root executable "top" plus an executable
 --- "deep/<levels>" executable, mirroring the nested-target resolver tests.
 ---@param dir string

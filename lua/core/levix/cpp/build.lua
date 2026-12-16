@@ -504,12 +504,16 @@ end
 --- Never overrides an existing generator or build type.
 ---@param root string
 ---@param on_done? fun(ok: boolean)
----@param opts? table { silent_success?: boolean, internal?: boolean }
+---@param opts? table { silent_success?: boolean, internal?: boolean,
+---   build_dir?: string, configure_preset?: string, cache_variables?: table }
 ---   internal = true means the parent build already owns the operation slot.
+---   build_dir defaults to <root>/build. configure_preset uses `cmake --preset`
+---   and lets CMake resolve the binaryDir. cache_variables are only applied to a
+---   fresh cache so an existing configuration is never silently overridden.
 function M.cmake_configure(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
-	local build_dir = root .. "/build"
+	local build_dir = opts.build_dir and vim.fs.normalize(opts.build_dir) or (root .. "/build")
 	local fresh = vim.fn.filereadable(build_dir .. "/CMakeCache.txt") == 0
 
 	local token
@@ -525,13 +529,32 @@ function M.cmake_configure(root, on_done, opts)
 		on_done(ok)
 	end
 
-	local cmd = { "cmake", "-S", root, "-B", build_dir, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" }
-	if fresh and vim.fn.executable("ninja") == 1 then
-		vim.list_extend(cmd, { "-G", "Ninja" })
+	if vim.fn.executable("cmake") ~= 1 then
+		notify("cmake not found on PATH — install CMake or fix $PATH", vim.log.levels.ERROR)
+		finish(false)
+		return
 	end
-	-- Only pick a build type for fresh caches: never override user config.
-	if fresh then
-		vim.list_extend(cmd, { "-DCMAKE_BUILD_TYPE=Debug" })
+
+	local cmd
+	if opts.configure_preset then
+		cmd = { "cmake", "--preset", opts.configure_preset }
+		vim.list_extend(cmd, { "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" })
+	else
+		cmd = { "cmake", "-S", root, "-B", build_dir, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" }
+		if fresh and vim.fn.executable("ninja") == 1 then
+			vim.list_extend(cmd, { "-G", "Ninja" })
+		end
+		-- Only pick a build type for fresh caches: never override user config.
+		if fresh and not (opts.cache_variables and opts.cache_variables.CMAKE_BUILD_TYPE) then
+			vim.list_extend(cmd, { "-DCMAKE_BUILD_TYPE=Debug" })
+		end
+	end
+	if fresh and opts.cache_variables then
+		local keys = vim.tbl_keys(opts.cache_variables)
+		table.sort(keys)
+		for _, key in ipairs(keys) do
+			vim.list_extend(cmd, { "-D" .. key .. "=" .. tostring(opts.cache_variables[key]) })
+		end
 	end
 
 	M.run_cmd(cmd, { cwd = root }, function(code, out, err)
@@ -556,11 +579,14 @@ end
 --- Build a CMake project, configuring first when the cache or compile DB is missing.
 ---@param root string
 ---@param on_done? fun(ok: boolean)
----@param opts? table { silent_success?: boolean }
+---@param opts? table { silent_success?: boolean, build_dir?: string,
+---   build_preset?: string, configure_preset?: string, cache_variables?: table }
+---   build_preset uses `cmake --build --preset`; configure_preset and
+---   cache_variables are forwarded when an implicit configure is needed.
 function M.cmake_build(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
-	local build_dir = root .. "/build"
+	local build_dir = opts.build_dir and vim.fs.normalize(opts.build_dir) or (root .. "/build")
 
 	local token = begin_operation("build")
 	if not token then
@@ -575,7 +601,19 @@ function M.cmake_build(root, on_done, opts)
 	local started = walltime()
 
 	local function do_build()
-		M.run_cmd({ "cmake", "--build", build_dir, "--parallel" }, { cwd = root }, function(code, out, err)
+		if vim.fn.executable("cmake") ~= 1 then
+			M.last = { ok = false }
+			notify("cmake not found on PATH — install CMake or fix $PATH", vim.log.levels.ERROR)
+			finish(false)
+			return
+		end
+		local cmd
+		if opts.build_preset then
+			cmd = { "cmake", "--build", "--preset", opts.build_preset, "--parallel" }
+		else
+			cmd = { "cmake", "--build", build_dir, "--parallel" }
+		end
+		M.run_cmd(cmd, { cwd = root }, function(code, out, err)
 			local lines = {}
 			vim.list_extend(lines, out)
 			vim.list_extend(lines, err)
@@ -619,7 +657,13 @@ function M.cmake_build(root, on_done, opts)
 				M.last = { ok = false }
 				finish(false)
 			end
-		end, { silent_success = opts.silent_success, internal = true })
+		end, {
+			silent_success = opts.silent_success,
+			internal = true,
+			build_dir = build_dir,
+			configure_preset = opts.configure_preset,
+			cache_variables = opts.cache_variables,
+		})
 	else
 		do_build()
 	end
@@ -960,13 +1004,35 @@ function M.resolve_executables(build_dir, last)
 	}
 end
 
+--- True only when `build_dir` is a direct `build` or `build-<kind>` child of `root`.
+---@param root string
+---@param build_dir string
+---@return boolean
+local function is_direct_kind_dir(root, build_dir)
+	local real_root = vim.uv.fs_realpath(root)
+	local real_dir = vim.uv.fs_realpath(build_dir)
+	if not real_root or not real_dir then
+		return false
+	end
+	real_root = vim.fs.normalize(real_root)
+	real_dir = vim.fs.normalize(real_dir)
+	if vim.fs.dirname(real_dir) ~= real_root then
+		return false
+	end
+	if vim.fs.dirname(vim.fs.normalize(build_dir)) ~= vim.fs.normalize(root) then
+		return false
+	end
+	local name = vim.fs.basename(real_dir)
+	return name == "build" or name:match("^build%-[%w_%-]+$") ~= nil
+end
+
 --- Clean a CMake project's build dir (validated + confirmed, never arbitrary).
 ---@param root string
 ---@param on_done? fun(ok: boolean)
 ---@param opts? table { force?: boolean, build_dir?: string, preset_dir?: boolean }
 ---   force = skip the confirmation prompt (tests/scripts); build_dir defaults to
----   <root>/build; preset_dir allows a CMake preset binaryDir that is not named
----   build/build-<kind> (still contained in root and required to have a cache).
+---   <root>/build; preset_dir allows a CMake preset binaryDir that is not a
+---   direct build/build-<kind> dir (still contained in root and cached).
 function M.cmake_clean(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
@@ -1001,11 +1067,9 @@ function M.cmake_clean(root, on_done, opts)
 		finish(false)
 		return
 	end
-	local dir_name = vim.fs.basename(vim.fs.normalize(build_dir))
-	local kind_named = dir_name == "build" or dir_name:match("^build%-[%w_%-]+$") ~= nil
-	if not kind_named and not opts.preset_dir then
+	if not opts.preset_dir and not is_direct_kind_dir(root, build_dir) then
 		notify(
-			"refusing to clean: " .. build_dir .. " is not build/build-<kind> (pass a preset build dir instead)",
+			"refusing to clean: " .. build_dir .. " is not a direct build/build-<kind> dir under " .. root,
 			vim.log.levels.ERROR
 		)
 		finish(false)

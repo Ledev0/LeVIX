@@ -45,12 +45,18 @@ local function run_child(profile_env, pre_cmd)
 		'local ok, p = pcall(require, "core.levix.profiles")',
 		'local active = "framework-error"',
 		"if ok then active = tostring(p.active()) end",
+		'local prefix = "core.levix.profiles.cpp_overkill"',
+		"local modules = 0",
+		"for name in pairs(package.loaded) do",
+		'  if name == prefix or name:sub(1, #prefix + 1) == prefix .. "." then modules = modules + 1 end',
+		"end",
 		'local hooks = 0',
 		'local hok, list = pcall(vim.api.nvim_get_autocmds, { group = "LeVIXCppOverkill" })',
 		"if hok then hooks = #list end",
 		'print("PROBE active=" .. active',
 		'  .. " loaded=" .. tostring(package.loaded["core.levix.profiles.cpp_overkill"] ~= nil)',
 		'  .. " tools=" .. tostring(package.loaded["core.levix.profiles.cpp_overkill.tools"] ~= nil)',
+		'  .. " modules=" .. modules',
 		'  .. " cmd=" .. vim.fn.exists(":LeVIXProfile")',
 		'  .. " doctor=" .. vim.fn.exists(":LeVIXCppDoctor")',
 		'  .. " hooks=" .. hooks',
@@ -195,6 +201,7 @@ harness.test("startup with the profile off loads nothing and installs nothing", 
 	harness.truthy(probe:match("active=nil") ~= nil, "no profile may be active: " .. probe)
 	harness.truthy(probe:match("loaded=false") ~= nil, "profile module must not load: " .. probe)
 	harness.truthy(probe:match("tools=false") ~= nil, "tool registry must not load: " .. probe)
+	harness.truthy(probe:match("modules=0") ~= nil, "no cpp_overkill module may load: " .. probe)
 	harness.truthy(probe:match("doctor=0") ~= nil, "doctor command must not exist: " .. probe)
 	harness.truthy(probe:match("hooks=0") ~= nil, "no profile hooks may exist: " .. probe)
 	harness.truthy(probe:match("cmd=2") ~= nil, ":LeVIXProfile must still exist: " .. probe)
@@ -224,6 +231,7 @@ harness.test("LEVIX_PROFILE=off overrides vim.g.levix_profile at startup", funct
 	harness.eq(code, 0, "child startup failed: " .. output:sub(-400))
 	harness.truthy(probe:match("active=nil") ~= nil, "env off must win: " .. probe)
 	harness.truthy(probe:match("loaded=false") ~= nil, "profile module must stay unloaded: " .. probe)
+	harness.truthy(probe:match("modules=0") ~= nil, "no cpp_overkill module may load: " .. probe)
 	harness.truthy(probe:match("hooks=0") ~= nil, "no hooks may exist: " .. probe)
 end)
 
