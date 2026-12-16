@@ -23,11 +23,44 @@ local COMMANDS = {
 			require("core.levix.profiles.cpp_overkill.doctor").open()
 		end,
 	},
+	{
+		name = "LeVIXCppPreset",
+		desc = "C++ Overkill: pick a CMake configure preset",
+		run = function()
+			require("core.levix.profiles.cpp_overkill.context").pick_preset()
+		end,
+	},
+	{
+		name = "LeVIXCppKind",
+		desc = "C++ Overkill: pick the build kind (debug/release/asan/...)",
+		run = function()
+			require("core.levix.profiles.cpp_overkill.context").pick_kind()
+		end,
+	},
+	{
+		name = "LeVIXCppTarget",
+		desc = "C++ Overkill: pick the target used for run/debug",
+		run = function()
+			require("core.levix.profiles.cpp_overkill.context").pick_target()
+		end,
+	},
+}
+
+-- Buffer-local keymaps owned by the profile (only on C/C++ buffers).
+local BUFFER_KEYMAPS = {
+	{ "<leader>bp", "C++ Overkill: Configure preset", "<cmd>LeVIXCppPreset<CR>" },
+	{ "<leader>bk", "C++ Overkill: Build kind", "<cmd>LeVIXCppKind<CR>" },
+	{ "<leader>bt", "C++ Overkill: Target", "<cmd>LeVIXCppTarget<CR>" },
 }
 
 local function on_filetype(args)
 	state.buffers[args.buf] = true
 	vim.b[args.buf].levix_cpp_profile = true
+	if args.match ~= "cmake" then
+		for _, map in ipairs(BUFFER_KEYMAPS) do
+			M.track_buffer_keymap(args.buf, "n", map[1], map[3], { desc = map[2] })
+		end
+	end
 end
 
 --- Install the profile hooks. Called by the profile framework on activation.
@@ -43,6 +76,7 @@ function M.setup()
 		vim.api.nvim_create_user_command(command.name, command.run, { desc = command.desc })
 		state.commands[#state.commands + 1] = command.name
 	end
+	require("core.levix.profiles.cpp_overkill.context").install()
 end
 
 --- Create a buffer-local keymap owned by the profile. Teardown removes it.
@@ -85,6 +119,10 @@ end
 
 --- Remove every hook this profile installed. Safe to call when not set up.
 function M.teardown()
+	local ok_context, context = pcall(require, "core.levix.profiles.cpp_overkill.context")
+	if ok_context then
+		pcall(context.uninstall)
+	end
 	for _, name in ipairs(state.commands) do
 		pcall(vim.api.nvim_del_user_command, name)
 	end
