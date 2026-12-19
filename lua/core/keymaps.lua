@@ -59,7 +59,9 @@ keymap("n", "<leader>gg", "<cmd>lua LeVIX.lazygit_toggle()<CR>", { desc = "Toggl
 -- ============================================================
 --  Code / LSP  (<leader>c)
 -- ============================================================
-keymap("n", "<leader>cf", function() require("conform").format({ timeout_ms = 3000, lsp_fallback = true }) end, { desc = "Format File" })
+keymap("n", "<leader>cf", function()
+	require("conform").format({ timeout_ms = 3000, lsp_fallback = true })
+end, { desc = "Format File" })
 keymap("n", "<leader>cl", function()
 	local lint = require("lint")
 	local ft = vim.bo.filetype
@@ -154,7 +156,17 @@ keymap("n", "<leader>T", function()
 			end,
 		})
 	else
-		local themes = { "catppuccin", "tokyonight", "gruvbox", "rose-pine", "kanagawa", "miasma", "darkvoid", "midnight", "monokai" }
+		local themes = {
+			"catppuccin",
+			"tokyonight",
+			"gruvbox",
+			"rose-pine",
+			"kanagawa",
+			"miasma",
+			"darkvoid",
+			"midnight",
+			"monokai",
+		}
 		vim.ui.select(themes, { prompt = " Select LeVIX Theme:" }, function(choice)
 			if choice then
 				pcall(vim.cmd, "colorscheme " .. choice)
@@ -181,3 +193,8 @@ end, { desc = "Run File" })
 keymap("n", "<leader>dc", function()
 	require("core.levix.runner").debug()
 end, { desc = "Debug: Continue" })
+
+-- ============================================================
+--  Normal Mode Shortcut
+-- ============================================================
+keymap("i", "jj", "<Esc>", { desc = "Exit Insert mode" })
