@@ -132,6 +132,7 @@ local function cmake_opts(project)
 		build_preset = project.build_preset,
 		cache_variables = project.cache_variables,
 		preset_dir = project.preset_dir,
+		validate_build_dir = project.validate_build_dir,
 	}
 end
 
@@ -217,6 +218,7 @@ function M.clean()
 		build.cmake_clean(project.root, nil, {
 			build_dir = opts.build_dir,
 			preset_dir = opts.preset_dir,
+			validate_build_dir = opts.validate_build_dir,
 		})
 	else
 		build.clean_single(project.source)

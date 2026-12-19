@@ -188,13 +188,13 @@ harness.test("preset context resolves binaryDir and matching build preset", func
 
 	local ctx = context.get(root)
 	harness.eq(ctx.preset, "debug")
-	harness.eq(ctx.build_dir, root .. "/build-debug")
+	harness.eq(ctx.build_dir, root .. "/preset-debug")
 	harness.eq(ctx.build_preset, "debug")
 	harness.eq(ctx.cache_variables, nil, "presets own the cache variables")
 	harness.eq(ctx.preset_dir, true)
 
 	local opts = context.resolve({ kind = "cmake", root = root, build_dir = root .. "/build" })
-	harness.eq(opts.build_dir, root .. "/build-debug")
+	harness.eq(opts.build_dir, root .. "/preset-debug")
 	harness.eq(opts.configure_preset, "debug")
 	harness.eq(opts.build_preset, "debug")
 	harness.eq(opts.preset_dir, true)
@@ -307,7 +307,7 @@ harness.test("unprobed cmake triggers async verification and handles stale callb
 	vim.api.nvim_del_augroup_by_id(group)
 	harness.eq(#events, 1, "verified probe must fire LeVIXCppContextChanged")
 	harness.eq(events[1].preset, "debug")
-	harness.eq(events[1].build_dir, root .. "/build-debug")
+	harness.eq(events[1].build_dir, root .. "/preset-debug")
 
 	-- 2. Stale callback after project/context change must not overwrite newer user state.
 	reset_tools_cache(nil)
@@ -368,7 +368,7 @@ harness.test("changing the context fires LeVIXCppContextChanged with data", func
 	harness.eq(events[1].root, root)
 	harness.eq(events[1].preset, "debug")
 	harness.eq(events[2].target, "app")
-	harness.eq(events[2].build_dir, root .. "/build-debug")
+	harness.eq(events[2].build_dir, root .. "/preset-debug")
 	reset_tools_cache(nil)
 end)
 

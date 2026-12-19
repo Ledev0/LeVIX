@@ -76,7 +76,7 @@ end
 
 --- One CMake project with a preset file, an included hidden base preset, a user
 --- preset and matching build/test presets. Binary dirs are
---- `<root>/build-<preset>`, so debug and release can coexist.
+--- `<root>/preset-<preset>`, keeping presets disjoint from build-kind dirs.
 ---@param dir string
 ---@return string root
 function M.cmake_presets(dir)
@@ -104,7 +104,7 @@ function M.cmake_presets(dir)
 				name = "base",
 				hidden = true,
 				generator = "Ninja",
-				binaryDir = "${sourceDir}/build-${presetName}",
+				binaryDir = "${sourceDir}/preset-${presetName}",
 				cacheVariables = { CMAKE_CXX_STANDARD = "17" },
 			},
 		},

@@ -74,6 +74,31 @@ local function notify(msg, level, title)
 	vim.notify("LeVIX: " .. msg, level or vim.log.levels.INFO, { title = title or "LeVIX C++" })
 end
 
+--- Optional caller-supplied build-tree preflight (profile hooks attach this).
+--- build.lua stays profile-agnostic: without a callback the legacy behavior is
+--- unchanged. A callback failure fails closed before spawning or deleting.
+---@param opts table
+---@param build_dir string
+---@param phase string
+---@return boolean ok, string|nil err
+local function preflight_build_dir(opts, build_dir, phase)
+	local validate = opts and opts.validate_build_dir
+	if validate == nil then
+		return true, nil
+	end
+	if type(validate) ~= "function" then
+		return false, "validate_build_dir must be a function"
+	end
+	local called, ok, err = pcall(validate, build_dir, phase)
+	if not called then
+		return false, "build directory validation failed: " .. tostring(ok)
+	end
+	if ok then
+		return true, nil
+	end
+	return false, err or "build directory validation failed"
+end
+
 --- Wall-clock seconds with sub-second precision (build freshness comparisons).
 ---@return number
 local function walltime()
@@ -557,6 +582,13 @@ function M.cmake_configure(root, on_done, opts)
 		end
 	end
 
+	local pf_ok, pf_err = preflight_build_dir(opts, build_dir, "configure")
+	if not pf_ok then
+		notify("refusing to configure: " .. tostring(pf_err), vim.log.levels.ERROR)
+		finish(false)
+		return
+	end
+
 	M.run_cmd(cmd, { cwd = root }, function(code, out, err)
 		local lines = {}
 		vim.list_extend(lines, out)
@@ -613,6 +645,13 @@ function M.cmake_build(root, on_done, opts)
 		else
 			cmd = { "cmake", "--build", build_dir, "--parallel" }
 		end
+		local pf_ok, pf_err = preflight_build_dir(opts, build_dir, "build")
+		if not pf_ok then
+			M.last = { ok = false }
+			notify("refusing to build: " .. tostring(pf_err), vim.log.levels.ERROR)
+			finish(false)
+			return
+		end
 		M.run_cmd(cmd, { cwd = root }, function(code, out, err)
 			local lines = {}
 			vim.list_extend(lines, out)
@@ -663,6 +702,7 @@ function M.cmake_build(root, on_done, opts)
 			build_dir = build_dir,
 			configure_preset = opts.configure_preset,
 			cache_variables = opts.cache_variables,
+			validate_build_dir = opts.validate_build_dir,
 		})
 	else
 		do_build()
@@ -1026,10 +1066,41 @@ local function is_direct_kind_dir(root, build_dir)
 	return name == "build" or name:match("^build%-[%w_%-]+$") ~= nil
 end
 
+--- Independent clean-safety checks (root, realpath containment + cache,
+--- direct-kind rule). Run before confirmation and again right before delete.
+---@param root string
+---@param build_dir string
+---@param opts table
+---@return boolean ok, string|nil err
+local function validate_clean_target(root, build_dir, opts)
+	local safe, reason = M.validate_clean_root(root)
+	if not safe then
+		return false, "refusing to clean: " .. reason
+	end
+	if not M.validate_clean_dir(root, build_dir, { require_cache = true }) then
+		return false,
+			"refusing to clean: " .. build_dir .. " is not a safe CMake build directory under " .. root
+	end
+	if not opts.preset_dir and not is_direct_kind_dir(root, build_dir) then
+		return false,
+			"refusing to clean: " .. build_dir .. " is not a direct build/build-<kind> dir under " .. root
+	end
+	return true, nil
+end
+
+local function validate_clean_preflight(opts, build_dir, phase)
+	local ok, err = preflight_build_dir(opts, build_dir, phase)
+	if not ok then
+		return false, "refusing to clean: " .. tostring(err)
+	end
+	return true, nil
+end
+
 --- Clean a CMake project's build dir (validated + confirmed, never arbitrary).
 ---@param root string
 ---@param on_done? fun(ok: boolean)
----@param opts? table { force?: boolean, build_dir?: string, preset_dir?: boolean }
+---@param opts? table { force?: boolean, build_dir?: string, preset_dir?: boolean,
+---   validate_build_dir?: fun(build_dir: string, phase: string): boolean, string|nil }
 ---   force = skip the confirmation prompt (tests/scripts); build_dir defaults to
 ---   <root>/build; preset_dir allows a CMake preset binaryDir that is not a
 ---   direct build/build-<kind> dir (still contained in root and cached).
@@ -1059,19 +1130,15 @@ function M.cmake_clean(root, on_done, opts)
 		finish(true)
 		return
 	end
-	if not M.validate_clean_dir(root, build_dir, { require_cache = true }) then
-		notify(
-			"refusing to clean: " .. build_dir .. " is not a safe CMake build directory under " .. root,
-			vim.log.levels.ERROR
-		)
+	local target_ok, target_err = validate_clean_target(root, build_dir, opts)
+	if not target_ok then
+		notify(target_err, vim.log.levels.ERROR)
 		finish(false)
 		return
 	end
-	if not opts.preset_dir and not is_direct_kind_dir(root, build_dir) then
-		notify(
-			"refusing to clean: " .. build_dir .. " is not a direct build/build-<kind> dir under " .. root,
-			vim.log.levels.ERROR
-		)
+	local preflight_ok, preflight_err = validate_clean_preflight(opts, build_dir, "clean")
+	if not preflight_ok then
+		notify(preflight_err, vim.log.levels.ERROR)
 		finish(false)
 		return
 	end
@@ -1087,6 +1154,21 @@ function M.cmake_clean(root, on_done, opts)
 			finish(false)
 			return
 		end
+	end
+
+	-- Final revalidation immediately before deletion: rerun both the profile
+	-- build-tree preflight and every independent clean-safety check, even when
+	-- --force skipped the prompt. Runs after confirmation so changes during the
+	-- prompt (symlink swaps, cache removal, tree collision) abort the delete.
+	local final_preflight_ok, final_preflight_err = validate_clean_preflight(opts, build_dir, "clean")
+	local final_target_ok, final_target_err = validate_clean_target(root, build_dir, opts)
+	if not final_preflight_ok or not final_target_ok then
+		notify(
+			(final_preflight_ok and final_target_err) or final_preflight_err,
+			vim.log.levels.ERROR
+		)
+		finish(false)
+		return
 	end
 
 	local rc = vim.fn.delete(build_dir, "rf")

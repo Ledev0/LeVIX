@@ -9,6 +9,7 @@ Each entry records what was done and the evidence. A phase is `done` only when i
 | P1 | done | `main` 2994f01..e9ee5a8 | `tests/run_all.sh` 90 passed, 0 failed, 0 skipped; inactive gate: `nvim -u init.lua` child loads no profile module and installs no hooks; startup median 61.54 ms with the profile off | 2026-12-15 |
 | P2 | done | `main` fcb345e..f99c9bd | `tests/run_all.sh` 104 passed, 0 failed, 0 skipped; syntax check 59 files, 0 failed; `:checkhealth core.levix` lists 35 tools incl. `tree-sitter`; startup median 59.04 ms with the profile off | 2026-12-15 |
 | P3 | done | `main` 9cffd73..8f025ec | `tests/run_all.sh` 152 passed, 0 failed, 0 skipped; syntax check 68 files, 0 failed; `git diff --check` clean; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`) | 2026-12-16 |
+| P3-R1 | done | `main` (single isolation hardening commit) | `tests/run_all.sh` 172 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean | 2026-12-20 |
 | P4 | todo | | | |
 | P5 | todo | | | |
 | P6 | todo | | | |
@@ -205,6 +206,44 @@ $ LEVIX_PROFILE= nvim --headless -u tests/minimal_init.lua -l tests/cpp_overkill
 P1 profile tests: 13 passed, 0 failed, 0 skipped
 ```
 
+### P3-R1 — Build-tree isolation hardening (2026-12-20)
+
+Single focused commit: `fix(cpp-overkill): reject colliding build directories`.
+
+What changed:
+
+* `lua/core/levix/profiles/cpp_overkill/context.lua`: canonical path helpers (lexical normalize, longest existing ancestor realpath, component-aware comparisons), preset/kind collision validation across preset-vs-preset, preset-vs-kind and kind-vs-kind (equal paths and ancestor/descendant overlaps rejected; component siblings allowed; unresolved/unresolvable peers skipped; all seven kind dirs fail closed on canonicalization errors), kind validation recomputing all seven `kinds.order` dirs on every check, collision checks before CMake minimum-version verification, `M.set` refusal notifications without mutating persisted state, invalid preset/kind fallback to validated kind context / validated `debug` with invalid-context marking when fallback also collides, and `resolve()` preflight closures (`validate_build_dir`) with invalid-context refusal.
+* `lua/core/levix/cpp/build.lua`: optional profile-agnostic `validate_build_dir(build_dir, phase)` hook; configure preflight before spawn; build preflight before internal configure and again immediately before `cmake --build`; clean preflight before confirmation and final revalidation of both the profile hook and all independent clean checks (root, realpath containment, `CMakeCache.txt`, direct-kind rule) immediately before `vim.fn.delete`; failures notify, fail closed, release the operation lock and leave the tree untouched.
+* `lua/core/levix/cpp/init.lua`: forwards `validate_build_dir` through CMake configure/build/clean options.
+* `tests/helpers/fixtures.lua`: preset fixture dirs moved to `<root>/preset-<preset>` so fixture presets stay disjoint from build-kind dirs; updated `tests/cpp_overkill/test_p3_context.lua` and `test_p3_build.lua` expectations.
+* `tests/cpp_overkill/test_p3_isolation.lua`: 20 tests covering preset/preset, preset/kind and kind/kind equality/nesting/siblings; symlink/escape/dangling/file-component/root canonicalization failures; symlinked roots; validation ordering before CMake probe; persistence preservation on refused set; unknown/invalid kind and invalid preset fallback; invalid-context configure/build/clean/pick behavior; preflight hook phases, throws, stale dirs, preset/build-preset/kind changes and retargeting; final clean preflight and independent-check failure paths and successful clean.
+* `README.md`: documents P3-R1 isolation, preflight/revalidation behavior, profile-hook boundary and TOCTOU limitations.
+
+P3-R1 gate evidence (on `main`, 2026-12-20):
+
+```
+$ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false tests/run_all.sh
+tests/cpp_overkill/test_p3_isolation.lua              20 passed   0 failed   0 skipped
+TOTAL                                                172 passed   0 failed   0 skipped
+run_all: OK
+
+$ nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua
+LeVIX C++ tests: 53 passed, 0 failed, 0 skipped
+
+$ nvim --headless -u NONE -l tests/helpers/syntax_check.lua
+syntax check: 69 files, 0 failed
+
+$ LEVIX_PROFILE= nvim --headless -u tests/minimal_init.lua -l tests/cpp_overkill/test_p1_profile.lua
+P1 profile tests: 13 passed, 0 failed, 0 skipped
+
+$ git diff --check
+(no output)
+$ git diff --quiet -- lazy-lock.json; echo $?
+0
+```
+
+(Headless environment has `commit.gpgsign=true` globally and no usable pinentry, so the run_all invocation above disables commit signing for test-created commits only.)
+
 ## Blockers
 
 - (none)
@@ -234,3 +273,5 @@ P1 profile tests: 13 passed, 0 failed, 0 skipped
 - (2026-12-16) `context.targets(ctx)` discovers declared targets from `CMakeCache.txt` + generator metadata even when `build.last` is nil (after restarts), while validating `CMAKE_HOME_DIRECTORY`/`CMAKE_CACHEFILE_DIR` (when present) and realpath containment in `ctx.build_dir`.
 - (2026-12-16) `cmake_clean` requires direct-child `build`/`build-<kind>` directories under `root` via `is_direct_kind_dir` unless `opts.preset_dir = true` is explicitly set (still gated by `validate_clean_dir` with `require_cache = true`).
 - (2026-12-16) Note for sandboxed runs: `tests/run_all.sh` needs writable `~/.local/share/nvim/lazy` (for `test_p1_profile.lua` `nvim -u init.lua` child probes), `~/.gnupg` (for `test_update.lua` GPG-signed commits), and `~/.cache/ccache` (unless `CCACHE_DISABLE=1` is set). Running `tests/run_all.sh` outside the sandbox passes 152/152.
+- (2026-12-20) P3-R1 keeps `build.lua` free of profile requires; optional `validate_build_dir` hooks only protect profile-mediated configure/build/clean operations, while direct low-level build API callers retain the independent clean-path safety only. Selection/preflight checks inspect current filesystem state and cannot eliminate residual TOCTOU races (symlink swaps/concurrent changes after validation).
+- (2026-12-20) `tests/helpers/fixtures.lua` moved `cmake_presets` binary dirs from `<root>/build-<preset>` to `<root>/preset-<preset>` because `release` would now legitimately collide with the reserved `build-release` kind directory.

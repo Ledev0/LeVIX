@@ -11,6 +11,7 @@ local kinds = require("core.levix.profiles.cpp_overkill.kinds")
 local presets = require("core.levix.profiles.cpp_overkill.presets")
 local state = require("core.levix.profiles.cpp_overkill.state")
 
+local uv = vim.uv or vim.loop
 local cmake_cache = nil
 local probe_in_flight = false
 local probe_waiters = {}
@@ -18,6 +19,7 @@ local probe_epoch = 0
 local pick_seq = 0
 local pending_verify = {}
 local warned_versions = {}
+local warned_errors = {}
 
 local function notify(msg, level)
 	vim.notify("LeVIX: " .. msg, level or vim.log.levels.INFO, { title = "LeVIX C++ Overkill" })
@@ -28,7 +30,7 @@ local function normalize(path)
 end
 
 local function real_or_norm(path)
-	local real = vim.uv.fs_realpath(path)
+	local real = uv.fs_realpath(path)
 	return normalize(real or path)
 end
 
@@ -36,6 +38,246 @@ local function inside_dir(parent, path)
 	parent = normalize(parent)
 	path = normalize(path)
 	return path == parent or path:sub(1, #parent + 1) == parent .. "/"
+end
+
+local function warn_once(key, msg, level)
+	if warned_errors[key] then
+		return
+	end
+	warned_errors[key] = true
+	notify(msg, level or vim.log.levels.WARN)
+end
+
+local function path_components(path)
+	local parts = {}
+	for part in normalize(path):gmatch("[^/]+") do
+		parts[#parts + 1] = part
+	end
+	return parts
+end
+
+local function path_equal(a, b)
+	local pa, pb = path_components(a), path_components(b)
+	if #pa ~= #pb then
+		return false
+	end
+	for index = 1, #pa do
+		if pa[index] ~= pb[index] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Strict ancestor check, compared component by component (never string prefix).
+local function path_is_ancestor(ancestor, descendant)
+	local pa, pb = path_components(ancestor), path_components(descendant)
+	if #pa >= #pb then
+		return false
+	end
+	for index = 1, #pa do
+		if pa[index] ~= pb[index] then
+			return false
+		end
+	end
+	return true
+end
+
+local function paths_overlap(a, b)
+	return path_equal(a, b) or path_is_ancestor(a, b) or path_is_ancestor(b, a)
+end
+
+--- Canonicalize a path with filesystem resolution (no shell). Existing paths
+--- resolve through fs_realpath; missing leaves resolve under the longest
+--- existing ancestor. A dangling/unresolvable symlink component fails closed.
+---@param path string
+---@return string|nil canonical, string|nil err
+local function canonical_path(path)
+	if type(path) ~= "string" or path == "" then
+		return nil, "empty path"
+	end
+	local norm = normalize(path)
+	if norm == "" then
+		return nil, "empty path"
+	end
+	local real = uv.fs_realpath(norm)
+	if real then
+		local st = uv.fs_stat(real)
+		if not st or st.type ~= "directory" then
+			return nil, "not a directory: " .. normalize(real)
+		end
+		return normalize(real), nil
+	end
+
+	local suffix = {}
+	local cursor = norm
+	while true do
+		local parent = vim.fs.dirname(cursor)
+		if not parent or parent == "" or parent == cursor then
+			return nil, "no existing ancestor for " .. norm
+		end
+		suffix[#suffix + 1] = vim.fs.basename(cursor)
+		local real_parent = uv.fs_realpath(parent)
+		if real_parent then
+			local parent_stat = uv.fs_stat(real_parent)
+			if not parent_stat or parent_stat.type ~= "directory" then
+				return nil, "non-directory path component: " .. normalize(real_parent)
+			end
+			local base = normalize(real_parent)
+			for index = #suffix, 1, -1 do
+				local candidate = normalize(vim.fs.joinpath(base, suffix[index]))
+				local link, lerr = uv.fs_lstat(candidate)
+				if link then
+					if link.type == "link" then
+						local resolved = uv.fs_realpath(candidate)
+						if not resolved then
+							return nil, "unresolvable symlink component: " .. candidate
+						end
+						local target = uv.fs_stat(candidate)
+						if not target or target.type ~= "directory" then
+							return nil, "non-directory path component: " .. candidate
+						end
+						base = normalize(resolved)
+					elseif link.type ~= "directory" then
+						return nil, "non-directory path component: " .. candidate
+					else
+						base = candidate
+					end
+				else
+					if lerr and not tostring(lerr):find("ENOENT", 1, true) then
+						return nil, "cannot inspect path component " .. candidate .. ": " .. tostring(lerr)
+					end
+					base = candidate
+				end
+			end
+			return normalize(base), nil
+		end
+		cursor = parent
+	end
+end
+
+local function canonical_kind_dirs(root)
+	local dirs = {}
+	for _, name in ipairs(kinds.order) do
+		local build_dir = kinds.build_dir(root, name)
+		local canonical, err = canonical_path(build_dir)
+		dirs[name] = { build_dir = build_dir, canonical = canonical, error = err }
+	end
+	return dirs
+end
+
+local function kind_dir_error(root_canon, root_err, kind_dirs, kind_name)
+	if not root_canon then
+		return "project root cannot be canonicalized: " .. tostring(root_err)
+	end
+	local candidate = kind_dirs[kind_name]
+	if not candidate then
+		return "unknown build kind: " .. tostring(kind_name)
+	end
+	if not candidate.canonical then
+		return string.format(
+			"build kind %s directory %s cannot be canonicalized: %s",
+			kind_name,
+			candidate.build_dir,
+			tostring(candidate.error)
+		)
+	end
+	if path_equal(candidate.canonical, root_canon) or not path_is_ancestor(root_canon, candidate.canonical) then
+		return string.format(
+			"build kind %s directory %s is outside the project root",
+			kind_name,
+			candidate.canonical
+		)
+	end
+	for _, other_name in ipairs(kinds.order) do
+		if other_name ~= kind_name then
+			local other = kind_dirs[other_name]
+			if not other or not other.canonical then
+				return string.format(
+					"build kind %s directory %s cannot be canonicalized: %s",
+					other_name,
+					other and other.build_dir or "?",
+					tostring(other and other.error or "missing")
+				)
+			end
+			if paths_overlap(candidate.canonical, other.canonical) then
+				return string.format(
+					"build kind %s directory %s overlaps build kind %s directory %s",
+					kind_name,
+					candidate.canonical,
+					other_name,
+					other.canonical
+				)
+			end
+		end
+	end
+	return nil
+end
+
+local function preset_dir_error(root, result, preset)
+	if type(preset.binaryDir) ~= "string" or preset.binaryDir == "" then
+		return "preset " .. preset.name .. " has no safe binaryDir under the project root"
+	end
+	local norm_root = normalize(root)
+	local norm_dir = normalize(preset.binaryDir)
+	if norm_dir == norm_root or not inside_dir(norm_root, norm_dir) then
+		return "preset " .. preset.name .. " has no safe binaryDir under the project root"
+	end
+
+	local root_canon, root_err = canonical_path(root)
+	if not root_canon then
+		return "project root cannot be canonicalized: " .. tostring(root_err)
+	end
+	local dir_canon, dir_err = canonical_path(preset.binaryDir)
+	if not dir_canon then
+		return "preset " .. preset.name .. " binaryDir cannot be resolved safely: " .. tostring(dir_err)
+	end
+	if path_equal(dir_canon, root_canon) or not path_is_ancestor(root_canon, dir_canon) then
+		return "preset " .. preset.name .. " has no safe binaryDir under the project root (" .. dir_canon .. ")"
+	end
+
+	local kind_dirs = canonical_kind_dirs(root)
+	for _, kind_name in ipairs(kinds.order) do
+		local kind_dir = kind_dirs[kind_name].canonical
+		if not kind_dir then
+			return string.format(
+				"build kind %s directory %s cannot be canonicalized: %s",
+				kind_name,
+				kind_dirs[kind_name].build_dir,
+				tostring(kind_dirs[kind_name].error)
+			)
+		end
+		if paths_overlap(dir_canon, kind_dir) then
+			return string.format(
+				"preset %s binaryDir %s overlaps build kind %s directory %s",
+				preset.name,
+				dir_canon,
+				kind_name,
+				kind_dir
+			)
+		end
+	end
+
+	for _, peer in ipairs(result.configure or {}) do
+		if
+			peer.name ~= preset.name
+			and not peer.unresolved
+			and type(peer.binaryDir) == "string"
+			and peer.binaryDir ~= ""
+		then
+			local peer_canon = canonical_path(peer.binaryDir)
+			if peer_canon and paths_overlap(dir_canon, peer_canon) then
+				return string.format(
+					"preset %s binaryDir %s overlaps preset %s binaryDir %s",
+					preset.name,
+					dir_canon,
+					peer.name,
+					peer_canon
+				)
+			end
+		end
+	end
+	return nil, dir_canon
 end
 
 local function version_parts(version)
@@ -81,6 +323,7 @@ function M.reset_cache()
 	probe_waiters = {}
 	pending_verify = {}
 	warned_versions = {}
+	warned_errors = {}
 end
 
 local function installed_cmake()
@@ -284,16 +527,44 @@ end
 -- ── context resolution ────────────────────────────────────────────────────
 
 local function kind_context(root, kind_name, opts)
-	local name = kinds.get(kind_name) and kind_name or kinds.default_kind
+	local root_canon, root_err = canonical_path(root)
+	local kind_dirs = canonical_kind_dirs(root)
+
+	local requested = kind_name
+	local known = requested == nil or requested == "" or kinds.get(requested) ~= nil
+	local name = (known and requested ~= nil and requested ~= "") and requested or kinds.default_kind
 	local build_dir = kinds.build_dir(root, name)
-	local vars, err = build_kind_vars(build_dir, name, opts)
-	local kind_error = nil
-	if not vars then
-		kind_error = err
+	local vars, kind_error = nil, nil
+
+	if not known then
+		kind_error = "unknown build kind: " .. tostring(kind_name)
+	else
+		kind_error = kind_dir_error(root_canon, root_err, kind_dirs, name)
+		if not kind_error then
+			local var_err
+			vars, var_err = build_kind_vars(build_dir, name, opts)
+			if not vars then
+				kind_error = var_err
+			end
+		end
+	end
+
+	local invalid, invalid_reason = false, nil
+	if kind_error then
 		name = kinds.default_kind
 		build_dir = kinds.build_dir(root, name)
-		vars = kinds.cache_variables(name)
+		local fallback_err = kind_dir_error(root_canon, root_err, kind_dirs, name)
+		if fallback_err then
+			invalid = true
+			invalid_reason = "fallback build kind " .. name .. " is not isolated: " .. fallback_err
+			if kind_error ~= invalid_reason then
+				kind_error = kind_error .. "; " .. invalid_reason
+			end
+		else
+			vars = kinds.cache_variables(name)
+		end
 	end
+
 	return {
 		root = root,
 		kind = name,
@@ -302,6 +573,8 @@ local function kind_context(root, kind_name, opts)
 		cache_variables = vars,
 		preset_dir = false,
 		kind_error = kind_error,
+		invalid = invalid,
+		invalid_reason = invalid_reason,
 	}
 end
 
@@ -330,14 +603,18 @@ local function apply_preset(ctx, root, preset_name)
 	local preset = find_by_name(result.configure, preset_name)
 	if not preset then
 		ctx.preset_error = "preset " .. preset_name .. " no longer exists"
+		warn_once(root .. "\0preset\0" .. preset_name .. "\0" .. ctx.preset_error, ctx.preset_error)
 		return ctx
 	end
 	if preset.unresolved then
 		ctx.preset_error = "preset " .. preset_name .. " has unresolved macros"
+		warn_once(root .. "\0preset\0" .. preset_name .. "\0" .. ctx.preset_error, ctx.preset_error)
 		return ctx
 	end
-	if not preset.binaryDir or not inside_dir(root, preset.binaryDir) then
-		ctx.preset_error = "preset " .. preset_name .. " has no safe binaryDir under the project root"
+	local dir_err = preset_dir_error(root, result, preset)
+	if dir_err then
+		ctx.preset_error = dir_err
+		warn_once(root .. "\0preset\0" .. preset_name .. "\0" .. dir_err, dir_err)
 		return ctx
 	end
 
@@ -358,6 +635,9 @@ local function apply_preset(ctx, root, preset_name)
 	ctx.build_dir = preset.binaryDir
 	ctx.cache_variables = nil
 	ctx.preset_dir = true
+	ctx.kind_error = nil
+	ctx.invalid = false
+	ctx.invalid_reason = nil
 	local build_preset = find_by_name(result.build, preset.name)
 	if not build_preset then
 		for _, candidate in ipairs(result.build) do
@@ -383,7 +663,10 @@ function M.get(root, opts)
 	ctx.preset = nil
 	ctx.build_preset = nil
 	if entry.preset then
-		return apply_preset(ctx, root, entry.preset)
+		ctx = apply_preset(ctx, root, entry.preset)
+	end
+	if ctx.kind_error then
+		warn_once(root .. "\0kind\0" .. tostring(ctx.kind_error), ctx.kind_error)
 	end
 	return ctx
 end
@@ -391,6 +674,12 @@ end
 local function validate_kind(root, kind_name, opts)
 	if not kinds.get(kind_name) then
 		return false, "unknown build kind: " .. tostring(kind_name)
+	end
+	local root_canon, root_err = canonical_path(root)
+	local kind_dirs = canonical_kind_dirs(root)
+	local dir_err = kind_dir_error(root_canon, root_err, kind_dirs, kind_name)
+	if dir_err then
+		return false, dir_err
 	end
 	local vars, err = build_kind_vars(kinds.build_dir(root, kind_name), kind_name, opts)
 	if not vars then
@@ -408,8 +697,9 @@ local function validate_preset(root, preset_name)
 	if preset.unresolved then
 		return false, "preset " .. preset_name .. " has unresolved macros", false
 	end
-	if not preset.binaryDir or not inside_dir(root, preset.binaryDir) then
-		return false, "preset " .. preset_name .. " has no safe binaryDir under the project root", false
+	local dir_err = preset_dir_error(root, result, preset)
+	if dir_err then
+		return false, dir_err, false
 	end
 	return check_cmake_minimum(result, installed_cmake())
 end
@@ -504,6 +794,129 @@ function M.set(root, changes, opts_or_cb)
 	return ctx
 end
 
+--- Revalidate the resolved profile context against the current filesystem.
+--- This is a preflight checked immediately before each configure/build/clean
+--- spawn or deletion; it catches changes after selection-time validation.
+---@param root string
+---@param expected table snapshot of the context resolved at command start
+---@param expected_canon string|nil canonical build dir snapshot from resolve()
+---@param expected_canon_err string|nil
+---@param build_dir string
+---@param phase string
+---@return boolean ok, string|nil err
+local function validate_context_preflight(root, expected, expected_canon, expected_canon_err, build_dir, phase)
+	local _ = phase
+	if expected.invalid then
+		return false, expected.invalid_reason or expected.kind_error or "build context is invalid"
+	end
+	if not expected_canon then
+		return false,
+			"context build directory cannot be canonicalized: " .. tostring(expected_canon_err)
+	end
+	local actual_canon, actual_err = canonical_path(build_dir)
+	if not actual_canon then
+		return false, "build directory cannot be canonicalized: " .. tostring(actual_err)
+	end
+
+	local root_canon, root_err = canonical_path(root)
+	if not root_canon then
+		return false, "project root cannot be canonicalized: " .. tostring(root_err)
+	end
+	if path_equal(actual_canon, root_canon) or not path_is_ancestor(root_canon, actual_canon) then
+		return false, "build directory " .. actual_canon .. " is outside the project root"
+	end
+
+	if expected.preset then
+		local result = presets.read(root)
+		local preset = find_by_name(result.configure, expected.preset)
+		if not preset then
+			return false, "preset " .. expected.preset .. " no longer exists"
+		end
+		if preset.unresolved then
+			return false, "preset " .. expected.preset .. " has unresolved macros"
+		end
+		local dir_err = preset_dir_error(root, result, preset)
+		if dir_err then
+			return false, dir_err
+		end
+		local current_canon, current_err = canonical_path(preset.binaryDir)
+		if not current_canon then
+			return false,
+				"preset " .. expected.preset .. " binaryDir cannot be resolved safely: " .. tostring(current_err)
+		end
+		if not path_equal(current_canon, expected_canon) then
+			return false, string.format(
+				"preset %s binaryDir changed from %s to %s",
+				expected.preset,
+				expected_canon,
+				current_canon
+			)
+		end
+		if expected.build_preset then
+			local build_preset = find_by_name(result.build, expected.build_preset)
+			if not build_preset then
+				return false, "build preset " .. expected.build_preset .. " no longer exists"
+			end
+			if build_preset.unresolved then
+				return false, "build preset " .. expected.build_preset .. " has unresolved macros"
+			end
+			if build_preset.configurePreset ~= expected.preset then
+				return false, string.format(
+					"build preset %s no longer targets configure preset %s",
+					expected.build_preset,
+					expected.preset
+				)
+			end
+			if type(build_preset.binaryDir) == "string" and build_preset.binaryDir ~= "" then
+				local bp_canon, bp_err = canonical_path(build_preset.binaryDir)
+				if not bp_canon then
+					return false,
+						"build preset "
+							.. expected.build_preset
+							.. " binaryDir cannot be resolved safely: "
+							.. tostring(bp_err)
+				end
+				if not path_equal(bp_canon, expected_canon) then
+					return false, string.format(
+						"build preset %s binaryDir changed from %s to %s",
+						expected.build_preset,
+						expected_canon,
+						bp_canon
+					)
+				end
+			end
+		end
+	else
+		local kind_name = expected.kind
+		if not kinds.get(kind_name) then
+			return false, "unknown build kind: " .. tostring(kind_name)
+		end
+		local kind_dirs = canonical_kind_dirs(root)
+		local dir_err = kind_dir_error(root_canon, root_err, kind_dirs, kind_name)
+		if dir_err then
+			return false, dir_err
+		end
+		local current_canon = kind_dirs[kind_name].canonical
+		if not path_equal(current_canon, expected_canon) then
+			return false, string.format(
+				"build kind %s directory changed from %s to %s",
+				kind_name,
+				expected_canon,
+				current_canon
+			)
+		end
+	end
+
+	if not path_equal(expected_canon, actual_canon) then
+		return false, string.format(
+			"build directory %s no longer matches active context %s",
+			actual_canon,
+			expected_canon
+		)
+	end
+	return true, nil
+end
+
 --- Resolver registered with core.levix.cpp while the profile is active.
 ---@param project table
 ---@return table|nil options for build.cmake_*
@@ -511,7 +924,10 @@ function M.resolve(project)
 	if not project or project.kind ~= "cmake" then
 		return nil
 	end
-	local ctx = M.get(project.root)
+	local root = normalize(project.root)
+	local ctx = M.get(root)
+	local expected = vim.deepcopy(ctx)
+	local expected_canon, expected_canon_err = canonical_path(ctx.build_dir)
 	return {
 		build_dir = ctx.build_dir,
 		target = ctx.target,
@@ -520,6 +936,16 @@ function M.resolve(project)
 		cache_variables = ctx.cache_variables,
 		preset_dir = ctx.preset ~= nil,
 		context = ctx,
+		validate_build_dir = function(build_dir, phase)
+			return validate_context_preflight(
+				root,
+				expected,
+				expected_canon,
+				expected_canon_err,
+				build_dir,
+				phase
+			)
+		end,
 	}
 end
 
@@ -670,7 +1096,7 @@ end
 ---@param ctx table
 ---@return table[] candidates
 function M.targets(ctx)
-	if not valid_build_cache(ctx) then
+	if not ctx or ctx.invalid or not valid_build_cache(ctx) then
 		return {}
 	end
 	local build = require("core.levix.cpp.build")
@@ -700,6 +1126,10 @@ function M.pick_target(root)
 		return
 	end
 	local ctx = M.get(root)
+	if ctx.invalid then
+		notify(ctx.invalid_reason or ctx.kind_error or "build context is invalid", vim.log.levels.WARN)
+		return
+	end
 	local candidates = M.targets(ctx)
 	if #candidates == 0 then
 		notify("no verified target in " .. ctx.build_dir .. " — configure/build first", vim.log.levels.WARN)
