@@ -13,6 +13,7 @@ local function stub_results()
 		gcc = { available = true, path = "/usr/bin/gcc", version = "13.2.0" },
 		clangd = { available = false },
 		cmake = { available = true, path = "/usr/bin/cmake", version = "3.16.0", too_old = true },
+		ninja = { available = true, path = "/usr/bin/ninja", spawn_failed = true, error = "ENOEXEC" },
 	}
 end
 
@@ -43,6 +44,8 @@ harness.test("doctor.open renders cached results in a float", function()
 	harness.truthy(lines:match("gcc 13%.2%.0") ~= nil, "version line: " .. lines)
 	harness.truthy(lines:match("clangd not found") ~= nil, "missing line: " .. lines)
 	harness.truthy(lines:match("older than 3%.21") ~= nil, "old tool line: " .. lines)
+	harness.truthy(lines:match("ninja found but version probe failed") ~= nil, "probe failure line: " .. lines)
+	harness.truthy(lines:match("ENOEXEC") ~= nil, "probe failure detail: " .. lines)
 	harness.truthy(lines:match("install:") ~= nil, "install advice: " .. lines)
 	vim.api.nvim_win_close(win, true)
 
@@ -121,7 +124,7 @@ harness.test("health.check reports every tool with status and advice", function(
 
 	harness.truthy(ok, "health.check raised: " .. tostring(err))
 
-	local start, gcc_line, missing_line, old_line
+	local start, gcc_line, missing_line, old_line, failed_line
 	for _, record in ipairs(records) do
 		if record.kind == "start" and record.msg:match("C%+%+ Overkill") then
 			start = record
@@ -135,11 +138,15 @@ harness.test("health.check reports every tool with status and advice", function(
 		if record.msg:match("cmake 3%.16%.0") and record.msg:match("older than") then
 			old_line = record
 		end
+		if record.kind == "warn" and record.msg:match("ninja found but version probe failed") then
+			failed_line = record
+		end
 	end
 	harness.truthy(start ~= nil, "health must open the tool section")
 	harness.truthy(gcc_line ~= nil, "present tool reported as ok")
 	harness.truthy(missing_line ~= nil and missing_line.advice ~= nil, "missing tool has install advice")
 	harness.truthy(old_line ~= nil and old_line.advice ~= nil, "old tool has install advice")
+	harness.truthy(failed_line ~= nil and failed_line.msg:match("ENOEXEC") ~= nil, "probe failure is a warning")
 end)
 
 local ok = harness.summary("P2 doctor tests")

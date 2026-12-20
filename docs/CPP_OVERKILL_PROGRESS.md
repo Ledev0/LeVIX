@@ -10,6 +10,7 @@ Each entry records what was done and the evidence. A phase is `done` only when i
 | P2 | done | `main` fcb345e..f99c9bd | `tests/run_all.sh` 104 passed, 0 failed, 0 skipped; syntax check 59 files, 0 failed; `:checkhealth core.levix` lists 35 tools incl. `tree-sitter`; startup median 59.04 ms with the profile off | 2026-12-15 |
 | P3 | done | `main` 9cffd73..8f025ec | `tests/run_all.sh` 152 passed, 0 failed, 0 skipped; syntax check 68 files, 0 failed; `git diff --check` clean; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`) | 2026-12-16 |
 | P3-R1 | done | `main` (single isolation hardening commit) | `tests/run_all.sh` 172 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean | 2026-12-20 |
+| P3-R2 | done | `main` (single probe-settlement hardening commit) | `tests/run_all.sh` 184 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-20 |
 | P4 | todo | | | |
 | P5 | todo | | | |
 | P6 | todo | | | |
@@ -244,6 +245,44 @@ $ git diff --quiet -- lazy-lock.json; echo $?
 
 (Headless environment has `commit.gpgsign=true` globally and no usable pinentry, so the run_all invocation above disables commit signing for test-created commits only.)
 
+### P3-R2 — Async tool probe settlement hardening (2026-12-20)
+
+Single focused commit: `fix(cpp-overkill): settle async tool probes exactly once`.
+
+What changed:
+
+* `lua/core/levix/profiles/cpp_overkill/tools.lua`: `probe()` now resolves every executable and counts spawns in a first phase, then starts them in a second phase, so a synchronous spawn failure can never complete a batch before later definitions are registered. Each entry carries a `settled` guard: the process callback, a synchronous spawn failure, a completion-processing error and a late callback all funnel through one `settle()` that writes the result, decrements `pending` and calls the completion callback exactly once. A late callback after a post-spawn `pcall` failure is ignored instead of overwriting the result or double-decrementing `pending`. Completion processing (output concatenation, version parsing, result construction) runs inside `pcall` and settles as `probe_failed` with the error text when it throws. `timeout`/`opts` are validated before spawning (non-numeric, negative, NaN and infinite values fall back to 2000 ms; huge values are clamped) because `vim.system` registers its process callback before it can throw on invalid options. Spawn failures keep `spawn_failed = true` and now also store `error = tostring(err)`.
+* `lua/core/levix/profiles/cpp_overkill/tools.lua`: `probe_all()` dispatches the primary callback and every queued waiter through `pcall`, so one throwing callback cannot starve the rest, then re-raises the first error after all have run. A synchronous probe exception resets `M.probing`, reports a `probe_failed` result for every registry entry without caching it, releases all waiters and re-raises the original error. `health_rows()` re-checks the cache after a synchronous probe and reports an in-flight probe correctly in both the "just started" and "already running" states.
+* `lua/core/levix/profiles/cpp_overkill/tools.lua`: `rows()`/`describe()` treat `spawn_failed` and `probe_failed` as warnings with the error detail instead of a healthy "found (version unknown)" row.
+* `lua/core/levix/profiles/cpp_overkill/doctor.lua`: probe-failure rows no longer print an install command for a tool that is already present.
+* `tests/cpp_overkill/test_p2_tools.lua`: 12 new tests covering real spawn failure with error detail, invalid timeout validation, a mixed missing/success/spawn-failure batch, post-spawn exception with a late callback, duplicate callbacks, completion-processing errors, an empty definition list, concurrent `probe_all` waiters, a throwing waiter, synchronous probe exceptions, probe-failure rows and `health_rows` probing/cache timing.
+* `tests/cpp_overkill/test_p2_doctor.lua`: doctor/health coverage for probe-failure warnings and error details.
+* `README.md`: documents probe-failure reporting in the doctor.
+
+P3-R2 gate evidence (on `main`, 2026-12-20):
+
+```
+$ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false tests/run_all.sh
+tests/cpp_overkill/test_p2_tools.lua                  23 passed   0 failed   0 skipped
+tests/cpp_overkill/test_p2_doctor.lua                  4 passed   0 failed   0 skipped
+TOTAL                                                184 passed   0 failed   0 skipped
+run_all: OK
+
+$ nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua
+LeVIX C++ tests: 53 passed, 0 failed, 0 skipped
+
+$ nvim --headless -u NONE -l tests/helpers/syntax_check.lua
+syntax check: 69 files, 0 failed
+
+$ LEVIX_PROFILE= nvim --headless -u tests/minimal_init.lua -l tests/cpp_overkill/test_p1_profile.lua
+P1 profile tests: 13 passed, 0 failed, 0 skipped
+
+$ git diff --check
+(no output)
+$ git diff --quiet -- lazy-lock.json; echo $?
+0
+```
+
 ## Blockers
 
 - (none)
@@ -275,3 +314,4 @@ $ git diff --quiet -- lazy-lock.json; echo $?
 - (2026-12-16) Note for sandboxed runs: `tests/run_all.sh` needs writable `~/.local/share/nvim/lazy` (for `test_p1_profile.lua` `nvim -u init.lua` child probes), `~/.gnupg` (for `test_update.lua` GPG-signed commits), and `~/.cache/ccache` (unless `CCACHE_DISABLE=1` is set). Running `tests/run_all.sh` outside the sandbox passes 152/152.
 - (2026-12-20) P3-R1 keeps `build.lua` free of profile requires; optional `validate_build_dir` hooks only protect profile-mediated configure/build/clean operations, while direct low-level build API callers retain the independent clean-path safety only. Selection/preflight checks inspect current filesystem state and cannot eliminate residual TOCTOU races (symlink swaps/concurrent changes after validation).
 - (2026-12-20) `tests/helpers/fixtures.lua` moved `cmake_presets` binary dirs from `<root>/build-<preset>` to `<root>/preset-<preset>` because `release` would now legitimately collide with the reserved `build-release` kind directory.
+- (2026-12-20) P3-R2 keeps the P2 session-cache semantics: no automatic invalidation and no generation counter. Exactly-once per-entry settlement plus the `probe_all` completion guard make late callbacks harmless, so a completed cache can no longer be mutated by an old process callback. Spawn/probe failures remain cached until Neovim restarts, and rows now report them as warnings instead of healthy "version unknown" entries. Missing-only batches still complete synchronously, preserving the P2 timing contract; batches with at least one spawn remain asynchronous.

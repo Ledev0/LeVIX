@@ -29,7 +29,7 @@ local function render(tools, rows)
 	local lines = { "C++ Overkill — tool doctor", "" }
 	for _, row in ipairs(rows) do
 		lines[#lines + 1] = string.format("%s  %s", tags[row.status] or "info", tools.describe(row))
-		if row.status ~= "ok" then
+		if row.status ~= "ok" and (not row.available or row.too_old) then
 			lines[#lines + 1] = "      install: " .. tools.install_hint(row)
 		end
 	end

@@ -275,6 +275,10 @@ function M.describe(row)
 		local disabled = #row.enables > 0 and table.concat(row.enables, ", ") or "nothing"
 		return string.format("%s not found (disables: %s)", row.label, disabled)
 	end
+	if row.spawn_failed or row.probe_failed then
+		local detail = row.error and (": " .. tostring(row.error)) or ""
+		return string.format("%s found but version probe failed%s", row.label, detail)
+	end
 	if row.too_old then
 		return string.format("%s %s is older than %s", row.label, row.version or "?", row.min)
 	end
@@ -312,15 +316,31 @@ function M.availability()
 	return available
 end
 
+--- Coerce a user-supplied timeout to a value vim.system accepts. Invalid
+--- values must be rejected before spawning: vim.system registers its process
+--- callback before it validates the timeout, so a late throw can leave both a
+--- live callback and a failed pcall behind.
+---@param value any
+---@return integer
+local function normalize_timeout(value)
+	if type(value) == "number" and value == value and value >= 0 and value < math.huge then
+		return math.min(math.floor(value), 2147483647)
+	end
+	return 2000
+end
+
 --- Probe arbitrary definitions asynchronously. `cb(results)` runs once all
 --- probes finished; results are keyed by id.
 ---@param definitions table[]
 ---@param cb fun(results: table<string, table>)
 ---@param opts? { timeout?: integer }
 function M.probe(definitions, cb, opts)
-	opts = opts or {}
-	local timeout = opts.timeout or 2000
+	if type(opts) ~= "table" then
+		opts = {}
+	end
+	local timeout = normalize_timeout(opts.timeout)
 	local results = {}
+	local entries = {}
 	local pending = 0
 	local finished = false
 
@@ -331,43 +351,93 @@ function M.probe(definitions, cb, opts)
 		end
 	end
 
+	-- Phase 1: resolve every executable and count the spawns before starting
+	-- any of them. A synchronous spawn failure in phase 2 can then never
+	-- complete the batch while later definitions are still unregistered.
 	for _, definition in ipairs(definitions) do
 		local path = first_executable(definition)
-		if not path then
-			results[definition.id] = { available = false }
-		else
-			pending = pending + 1
+		if path then
 			local argv = { path }
 			vim.list_extend(argv, definition.version_args)
-			local ok_spawn = pcall(vim.system, argv, { text = true, timeout = timeout }, function(out)
-				vim.schedule(function()
+			pending = pending + 1
+			entries[#entries + 1] = { definition = definition, path = path, argv = argv, settled = false }
+		else
+			results[definition.id] = { available = false }
+		end
+	end
+
+	if pending == 0 then
+		finish()
+		return
+	end
+
+	local function settle(entry, result)
+		if entry.settled then
+			return
+		end
+		entry.settled = true
+		results[entry.definition.id] = result
+		pending = pending - 1
+		finish()
+	end
+
+	-- Phase 2: start every spawn. Each entry settles exactly once, whether it
+	-- completes through the process callback, a synchronous spawn error, or a
+	-- post-spawn error whose callback still arrives later.
+	for _, entry in ipairs(entries) do
+		local definition, path, argv = entry.definition, entry.path, entry.argv
+		local ok_spawn, spawn_err = pcall(vim.system, argv, { text = true, timeout = timeout }, function(out)
+			vim.schedule(function()
+				if entry.settled then
+					return
+				end
+				local ok_process, processed = pcall(function()
 					local output = (out.stdout or "") .. (out.stderr or "")
 					local version = M.parse_version(output, definition.version_pattern)
-					results[definition.id] = {
+					return {
 						available = true,
 						path = path,
 						version = version,
 						too_old = (version ~= nil and definition.min ~= nil and M.compare(version, definition.min) < 0) or false,
 						exit_code = out.code,
 					}
-					pending = pending - 1
-					finish()
 				end)
+				if ok_process then
+					settle(entry, processed)
+				else
+					settle(entry, {
+						available = true,
+						path = path,
+						version = nil,
+						probe_failed = true,
+						error = tostring(processed),
+					})
+				end
 			end)
-			if not ok_spawn then
-				results[definition.id] = { available = true, path = path, version = nil, spawn_failed = true }
-				pending = pending - 1
-			end
+		end)
+		if not ok_spawn then
+			settle(entry, {
+				available = true,
+				path = path,
+				version = nil,
+				spawn_failed = true,
+				error = tostring(spawn_err),
+			})
 		end
 	end
-
-	finish()
 end
 
 -- Session cache and in-flight coordination.
 M.results = nil
 M.probing = false
 local waiters = {}
+
+local function dispatch(cb, results, errors)
+	local ok, err = pcall(cb, results)
+	if not ok then
+		errors[#errors + 1] = err
+	end
+end
 
 --- Probe the whole registry once per session; repeat calls reuse the cache.
 ---@param cb fun(results: table<string, table>)
@@ -382,16 +452,59 @@ function M.probe_all(cb)
 	end
 
 	M.probing = true
-	M.probe(M.definitions, function(results)
+	local done = false
+	local function complete(results)
+		if done then
+			return
+		end
+		done = true
 		M.results = results
 		M.probing = false
 		local queued = waiters
 		waiters = {}
-		cb(results)
+		local errors = {}
+		dispatch(cb, results, errors)
 		for _, waiter in ipairs(queued) do
-			waiter(results)
+			dispatch(waiter, results, errors)
 		end
-	end)
+		if #errors > 0 then
+			error(errors[1], 0)
+		end
+	end
+
+	local ok, err = pcall(M.probe, M.definitions, complete)
+	if ok then
+		return
+	end
+	if done then
+		-- The probe completed and one of its callbacks threw. State is already
+		-- consistent; surface the original error without rerunning anything.
+		error(err, 0)
+	end
+
+	-- The probe itself threw before completion. Never cache a partial result:
+	-- report a probe failure for every definition and release all waiters. Mark
+	-- the run done so any process callback that still lands cannot repopulate
+	-- the cache or dispatch the callbacks a second time.
+	done = true
+	M.probing = false
+	local ok_availability, failed = pcall(M.availability)
+	if not ok_availability then
+		failed = {}
+	end
+	for _, definition in ipairs(M.definitions) do
+		failed[definition.id] = failed[definition.id] or { available = false }
+		failed[definition.id].probe_failed = true
+		failed[definition.id].error = tostring(err)
+	end
+	local queued = waiters
+	waiters = {}
+	local errors = {}
+	dispatch(cb, failed, errors)
+	for _, waiter in ipairs(queued) do
+		dispatch(waiter, failed, errors)
+	end
+	error(err, 0)
 end
 
 --- Build report rows. Missing definitions default to "not available".
@@ -407,7 +520,7 @@ function M.rows(results, definitions)
 		local status
 		if not result.available then
 			status = definition.missing_level or "info"
-		elseif result.too_old then
+		elseif result.too_old or result.spawn_failed or result.probe_failed then
 			status = "warn"
 		else
 			status = "ok"
@@ -421,6 +534,9 @@ function M.rows(results, definitions)
 			path = result.path,
 			min = definition.min,
 			too_old = result.too_old == true,
+			spawn_failed = result.spawn_failed == true,
+			probe_failed = result.probe_failed == true,
+			error = result.error,
 			enables = definition.enables or {},
 			install = definition.install or {},
 		}
@@ -435,9 +551,13 @@ function M.health_rows()
 	if M.results then
 		return M.rows(M.results), false
 	end
-	local probing = not M.probing
-	if probing then
-		M.probe_all(function() end)
+	local probing = true
+	if not M.probing then
+		local ok = pcall(M.probe_all, function() end)
+		if M.results then
+			return M.rows(M.results), false
+		end
+		probing = ok
 	end
 	return M.rows(M.availability()), probing
 end

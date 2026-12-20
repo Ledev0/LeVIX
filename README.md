@@ -384,6 +384,7 @@ Available while the `cpp-overkill` profile is active: opens a floating report of
 - Each row shows `ok`, `warn` (found but older than the profile minimum) or `error` (required and missing), plus the version when known.
 - Missing/old tools list the features they disable and the install command for the host package manager (or a Mason/upstream hint where no package exists).
 - Versions come from an asynchronous `vim.system` probe (2 s timeout per tool, stdout and stderr both parsed) cached for the session — opening the report never blocks the UI. The float shows `Probing tools…` and refreshes itself when the probe finishes; `:checkhealth core.levix` prints a "reopen in a moment" note when versions are still pending.
+- A tool that exists but fails to spawn or report a version is shown as a warning with the probe error instead of a healthy "version unknown" row. Probe failures are cached with the rest of the session results.
 - `q` or `<Esc>` closes the float; `:LeVIXCppDoctor` reopens it from the session cache.
 
 ### CMake presets, build kinds and the active context
