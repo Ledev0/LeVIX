@@ -11,6 +11,7 @@ Each entry records what was done and the evidence. A phase is `done` only when i
 | P3 | done | `main` 9cffd73..8f025ec | `tests/run_all.sh` 152 passed, 0 failed, 0 skipped; syntax check 68 files, 0 failed; `git diff --check` clean; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`) | 2026-12-16 |
 | P3-R1 | done | `main` (single isolation hardening commit) | `tests/run_all.sh` 172 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean | 2026-12-20 |
 | P3-R2 | done | `main` (single probe-settlement hardening commit) | `tests/run_all.sh` 184 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-20 |
+| P3-R3 | done | `main` (single event-lifecycle commit) | `tests/run_all.sh` 206 passed, 0 failed, 0 skipped; syntax check 73 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-23 |
 | P4 | todo | | | |
 | P5 | todo | | | |
 | P6 | todo | | | |
@@ -283,6 +284,45 @@ $ git diff --quiet -- lazy-lock.json; echo $?
 0
 ```
 
+### P3-R3 — Event lifecycle (2026-12-23)
+
+Single focused commit: `feat(cpp-overkill): emit build lifecycle events`.
+
+What changed:
+
+* `lua/core/levix/cpp/events.lua`: profile-agnostic `LeVIXCppConfigured`, `LeVIXCppBuilt` and `LeVIXCppTestsFinished` User event emitters. Payloads copy the approved fields verbatim without path normalization; payload construction and `nvim_exec_autocmds` dispatch share one `pcall`, and fallback `vim.notify` reporting has its own `pcall`. Emitter errors never alter build results, retain the operation lock, suppress `on_done`, or affect later operations. `LeVIXCppTestsFinished` is a forward contract for P8 only; no runner or synthetic event emission exists yet.
+* `lua/core/levix/cpp/build.lua`:
+  * `cmake_configure` emits `LeVIXCppConfigured` only on successful configure, after releasing the standalone lock and before `on_done`. Implicit configure sets `internal = true` and emits while the parent build owns the lock. Failed configure, preflight refusal, missing CMake and spawn failure emit nothing.
+  * `cmake_build` and `build_single` emit `LeVIXCppBuilt` exactly once for every accepted build attempt (a token returned by `begin_operation("build")`), after lock release and before `on_done`/binary callback. Preflight, missing compiler/CMake, implicit-configure failure and spawn failure all terminate through the same event path. Lock-rejected attempts emit nothing. Completed processes carry `exit_code` (including spawn failure `-1`); early and implicit-configure failures omit it.
+  * Single-file builds use pure `cache_dir_path` with the existing hash/path formula, preserve `M.cache_dir`, only create the cache dir after compiler resolution, and reuse the same path for compilation, output checks and event payload. Missing-compiler events do not create cache dirs.
+  * Clean operations emit no lifecycle events; run/debug share the build path and emit one `LeVIXCppBuilt`; existing `LeVIXCppContextChanged` behavior is unchanged.
+* `tests/cpp_overkill/test_p3_events.lua`: 22 tests covering configure ordering and failure paths, exactly-once Built for CMake/single-file/early/spawn/implicit failures, lock rejection and reentrant listeners under the parent lock, repeated and deferred async operations, throwing listeners/dispatch/fallback notify/payload construction isolation, exact single-file cache path and no-mkdir missing compiler, clean no-events, run/debug single events, target-picker cancellation, TestsFinished contract shape and unchanged ContextChanged behavior.
+
+P3-R3 gate evidence (on `main`, 2026-12-23):
+
+```
+$ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false tests/run_all.sh
+tests/cpp_overkill/test_p3_events.lua                 22 passed   0 failed   0 skipped
+TOTAL                                                206 passed   0 failed   0 skipped
+run_all: OK
+
+$ nvim --headless -u tests/minimal_init.lua -l tests/cpp/test_cpp.lua
+LeVIX C++ tests: 53 passed, 0 failed, 0 skipped
+
+$ nvim --headless -u NONE -l tests/helpers/syntax_check.lua
+syntax check: 73 files, 0 failed
+
+$ LEVIX_PROFILE= nvim --headless -u tests/minimal_init.lua -l tests/cpp_overkill/test_p1_profile.lua
+P1 profile tests: 13 passed, 0 failed, 0 skipped
+
+$ git diff --check
+(no output)
+$ git diff --quiet -- lazy-lock.json; echo $?
+0
+```
+
+Pre-existing dirty files (`README.md`, `init.lua`, `lua/core/keymaps.lua`, `colors/dynamic.lua`, `lua/core/levix/dynamic.lua`) and `lazy-lock.json` were byte-identical to the pre-implementation baseline hashes.
+
 ## Blockers
 
 - (none)
@@ -315,3 +355,4 @@ $ git diff --quiet -- lazy-lock.json; echo $?
 - (2026-12-20) P3-R1 keeps `build.lua` free of profile requires; optional `validate_build_dir` hooks only protect profile-mediated configure/build/clean operations, while direct low-level build API callers retain the independent clean-path safety only. Selection/preflight checks inspect current filesystem state and cannot eliminate residual TOCTOU races (symlink swaps/concurrent changes after validation).
 - (2026-12-20) `tests/helpers/fixtures.lua` moved `cmake_presets` binary dirs from `<root>/build-<preset>` to `<root>/preset-<preset>` because `release` would now legitimately collide with the reserved `build-release` kind directory.
 - (2026-12-20) P3-R2 keeps the P2 session-cache semantics: no automatic invalidation and no generation counter. Exactly-once per-entry settlement plus the `probe_all` completion guard make late callbacks harmless, so a completed cache can no longer be mutated by an old process callback. Spawn/probe failures remain cached until Neovim restarts, and rows now report them as warnings instead of healthy "version unknown" entries. Missing-only batches still complete synchronously, preserving the P2 timing contract; batches with at least one spawn remain asynchronous.
+- (2026-12-23) P3-R3 emits `LeVIXCppBuilt` once for every accepted build attempt and `LeVIXCppConfigured` only for successful configures. Internal configure events fire while the parent build holds the operation lock; standalone events fire after lock release and before completion callbacks. `LeVIXCppTestsFinished` remains contract-only until P8 adds the test runner; it has no active emitter path yet.

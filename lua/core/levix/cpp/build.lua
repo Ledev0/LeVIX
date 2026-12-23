@@ -11,6 +11,8 @@
 
 local M = {}
 
+local events = require("core.levix.cpp.events")
+
 M.last = nil
 --- Single operation lock: true while a build, configure, or clean owns the slot.
 M.building = false
@@ -131,12 +133,19 @@ function M.find_compiler_for(ext)
 	return M.find_compiler(COMPILER_CANDIDATES[lang])
 end
 
+--- Pure single-file cache path (same formula as M.cache_dir, no mkdir).
+---@param source string
+---@return string
+local function cache_dir_path(source)
+	local hash = vim.fn.sha256(source):sub(1, 16)
+	return vim.fn.stdpath("cache") .. "/levix/cpp/" .. hash
+end
+
 --- External cache dir for single-file builds (never next to the source).
 ---@param source string
 ---@return string
 function M.cache_dir(source)
-	local hash = vim.fn.sha256(source):sub(1, 16)
-	local base = vim.fn.stdpath("cache") .. "/levix/cpp/" .. hash
+	local base = cache_dir_path(source)
 	vim.fn.mkdir(base, "p")
 	return base
 end
@@ -473,12 +482,23 @@ function M.build_single(source, on_done, opts)
 		on_done(nil)
 		return
 	end
-	local function finish(binary)
+
+	local ext = vim.fn.fnamemodify(source, ":e"):lower()
+	local cwd = vim.fn.fnamemodify(source, ":h")
+	local dir = cache_dir_path(source)
+	local function finish(binary, exit_code)
 		end_operation(token)
+		events.built({
+			root = cwd,
+			build_dir = dir,
+			project_kind = "single",
+			ok = binary ~= nil,
+			source = source,
+			exit_code = exit_code,
+		})
 		on_done(binary)
 	end
 
-	local ext = vim.fn.fnamemodify(source, ":e"):lower()
 	local compiler = M.find_compiler_for(ext)
 	if not compiler then
 		M.last = { ok = false }
@@ -487,9 +507,8 @@ function M.build_single(source, on_done, opts)
 		return
 	end
 
-	local dir = M.cache_dir(source)
+	vim.fn.mkdir(dir, "p")
 	local output = dir .. "/" .. vim.fn.fnamemodify(source, ":t:r")
-	local cwd = vim.fn.fnamemodify(source, ":h")
 	local cmd = M.single_file_cmd({ compiler = compiler, source = source, output = output, ext = ext })
 	local started = walltime()
 
@@ -506,7 +525,7 @@ function M.build_single(source, on_done, opts)
 			end
 			M.last = { ok = true, binary = output, started = started, project = { kind = "single", source = source } }
 			notify("build ok → " .. output)
-			finish(output)
+			finish(output, code)
 		else
 			M.show_output("LeVIX C++ Build", lines)
 			M.last = { ok = false }
@@ -518,7 +537,7 @@ function M.build_single(source, on_done, opts)
 				),
 				vim.log.levels.ERROR
 			)
-			finish(nil)
+			finish(nil, code)
 		end
 	end)
 end
@@ -551,6 +570,14 @@ function M.cmake_configure(root, on_done, opts)
 	end
 	local function finish(ok)
 		end_operation(token)
+		if ok then
+			events.configured({
+				root = root,
+				build_dir = build_dir,
+				configure_preset = opts.configure_preset,
+				internal = not not opts.internal,
+			})
+		end
 		on_done(ok)
 	end
 
@@ -625,8 +652,17 @@ function M.cmake_build(root, on_done, opts)
 		on_done(false)
 		return
 	end
-	local function finish(ok)
+	local function finish(ok, exit_code)
 		end_operation(token)
+		events.built({
+			root = root,
+			build_dir = build_dir,
+			project_kind = "cmake",
+			ok = ok,
+			configure_preset = opts.configure_preset,
+			build_preset = opts.build_preset,
+			exit_code = exit_code,
+		})
 		on_done(ok)
 	end
 
@@ -669,7 +705,7 @@ function M.cmake_build(root, on_done, opts)
 					project = { kind = "cmake", root = root },
 				}
 				notify("cmake build ok")
-				finish(true)
+				finish(true, code)
 			else
 				M.show_output("LeVIX C++ Build", lines)
 				M.last = { ok = false }
@@ -681,7 +717,7 @@ function M.cmake_build(root, on_done, opts)
 					),
 					vim.log.levels.ERROR
 				)
-				finish(false)
+				finish(false, code)
 			end
 		end)
 	end
