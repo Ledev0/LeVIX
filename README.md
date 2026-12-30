@@ -248,6 +248,7 @@ DAP UI (`rcarriga/nvim-dap-ui`) opens automatically on debug start, closes on te
 - darkvoid.nvim
 - midnight.nvim
 - monokai.nvim
+- dynamic (local colorscheme generated at `colors/dynamic.lua` from the wallpaper palette by `~/.config/theme/generate.py`; live-reloaded by `core/levix/dynamic.lua` when the file changes, selectable with `:LeVIXDynamic`)
 
 `<leader>T` opens Telescope colorscheme picker (with preview disabled) or falls back to `vim.ui.select`. Selection is saved to `.levix_theme_cache` and restored on next startup via `core/options.lua`. Theme picker logic lives in `core/keymaps.lua`.
 
@@ -403,7 +404,7 @@ Preset builds use `cmake --preset <name>` and `cmake --build --preset <build pre
 
 Build-tree isolation is checked before CMake minimum-version verification and again immediately before every profile-mediated configure, build or clean spawn/deletion. Paths are canonicalized with lexical `vim.fs.normalize` followed by the longest existing ancestor's `fs_realpath` and missing suffix components appended in order; unresolvable/dangling symlink components and uncanonicalizable project roots fail closed. Equal paths and ancestor/descendant overlaps are rejected component-by-component (never string prefixes) for preset-vs-preset, preset-vs-kind and kind-vs-kind pairs, while valid sibling directories remain allowed. Preset validation rejects canonicalization failures, outside-root/root-equality, overlaps with all seven kind dirs and overlaps with any other visible non-unresolved configure preset (skipping itself; unresolved/unresolvable peers provide no active collision peer). Kind validation freshly recomputes all seven `kinds.order` directories on every check with no stale cache. An invalid persisted preset falls back to the validated kind context (`preset=nil`, `preset_dir=false`, `build_preset=nil`); an invalid/unknown persisted kind falls back to validated `debug`, and if that fallback also overlaps another kind the context is marked invalid instead of silently substituting a third kind. Refused `context.set` calls notify once, preserve persisted state and return `nil`.
 
-`context.resolve` attaches an optional `validate_build_dir(build_dir, phase)` preflight closure that `build.lua` invokes immediately before configure spawn, before internal configure and again immediately before `cmake --build`, and before clean; preset preflight re-reads presets and catches removed/unresolved/changed/retargeted directories or build preset changes, while kind preflight rechecks canonical kind dirs. Any preflight failure notifies, fails the operation, releases the operation lock and leaves the tree untouched. After clean confirmation and immediately before `vim.fn.delete`, the profile preflight and all independent clean checks (root validation, realpath containment, `CMakeCache.txt` requirement and direct-kind-directory rule) are rerun; either failure aborts deletion. These checks inspect the current filesystem only: selection/start validation and preflights cannot atomically prevent filesystem changes (symlink swaps, concurrent edits) after validation, so residual TOCTOU races remain. `build.lua` itself has no profile dependency; the optional hook protects profile-mediated operations, while direct low-level `core.levix.cpp.build` callers stay outside that guarantee and keep the existing independent clean-path safety.
+`context.resolve` attaches an optional `validate_build_dir(build_dir, phase)` preflight closure. `build.lua` invokes it with `phase="configure"` immediately before a standalone or internal configure spawn, with `phase="build"` immediately before `cmake --build` only after any internal configure succeeds, and with `phase="clean"` before clean confirmation and again immediately before `vim.fn.delete`. There is no separate parent-level build preflight before internal configure. Preset preflight re-reads presets and catches removed/unresolved/changed/retargeted directories or build preset changes, while kind preflight rechecks canonical kind dirs. Any preflight failure notifies, fails the operation, releases the operation lock and leaves the tree untouched. After clean confirmation and immediately before `vim.fn.delete`, the profile preflight and all independent clean checks (root validation, realpath containment, `CMakeCache.txt` requirement and direct-kind-directory rule) are rerun; either failure aborts deletion. These checks inspect the current filesystem only: selection/start validation and preflights cannot atomically prevent filesystem changes (symlink swaps, concurrent edits) after validation, so residual TOCTOU races remain. `build.lua` itself has no profile dependency; the optional hook protects profile-mediated operations, while direct low-level `core.levix.cpp.build` callers stay outside that guarantee and keep the existing independent clean-path safety.
 
 Kinds map to dedicated build dirs and cache variables, so trees never overwrite each other:
 
@@ -418,6 +419,21 @@ Kinds map to dedicated build dirs and cache variables, so trees never overwrite 
 | `coverage` | `<root>/build-coverage` | Debug + `--coverage` (gcc) or `-fprofile-instr-generate -fcoverage-mapping` (clang), matching the cached/configured/available compiler |
 
 `CMAKE_BUILD_TYPE` and kind cache variables are only injected into a fresh cache, preserving the existing "never override a configured tree" rule. Cleaning removes only the active context dir: a direct `build`/`build-<kind>` directory under the root (nested `build-<kind>` dirs are rejected), or an explicitly validated preset `binaryDir` (realpath inside the root, no symlink escape, must contain `CMakeCache.txt`). The profile preflight and independent clean checks are revalidated immediately before deletion; see the collision/TOCTOU notes above.
+
+### Build lifecycle events
+
+While `cpp-overkill` is active, C++ operations fire `User` autocmds with a `data` payload. Event names and payload fields are public contract; optional fields may be omitted.
+
+| Event | Required `data` fields | Optional `data` fields |
+|---|---|---|
+| `LeVIXCppConfigured` | `root`, `build_dir` | `configure_preset`, `internal` |
+| `LeVIXCppBuilt` | `root`, `build_dir`, `project_kind`, `ok` | `configure_preset`, `build_preset`, `source`, `exit_code` |
+| `LeVIXCppTestsFinished` | `root`, `build_dir`, `ok` | `exit_code` |
+
+- `LeVIXCppConfigured` fires only after a successful configure. Implicit configure sets `internal = true`; standalone configure sets `internal = false`.
+- `LeVIXCppBuilt` fires once for every accepted build attempt under the current process callback contract, after lock release and before the completion callback. Lock-rejected attempts emit no `LeVIXCppBuilt` event.
+- `LeVIXCppTestsFinished` is a forward contract only: no test runner or P8 implementation exists yet, and no current operation emits it.
+- Payload fields are copied verbatim without path normalization. Event dispatch or emitter failures are isolated from build results and cannot suppress completion callbacks. The existing `LeVIXCppContextChanged` event is unchanged.
 
 ### Startup Update Check
 
@@ -633,6 +649,7 @@ All keymaps are defined in a single file organized by group. Plugin files only h
 | Key | Description |
 |-----|-------------|
 | `<leader>T` | Switch theme (Telescope picker or vim.ui.select) |
+| `:LeVIXDynamic` | Switch to wallpaper-derived `dynamic` colorscheme |
 
 ### Navigation
 

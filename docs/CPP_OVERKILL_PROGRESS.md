@@ -8,10 +8,12 @@ Each entry records what was done and the evidence. A phase is `done` only when i
 | P0 | done | `main` d18f684, ed78aa1 | `tests/run_all.sh` 77 passed, 0 failed, 0 skipped; syntax check 52 files, 0 failed; `git diff --check` clean | 2026-12-15 |
 | P1 | done | `main` 2994f01..e9ee5a8 | `tests/run_all.sh` 90 passed, 0 failed, 0 skipped; inactive gate: `nvim -u init.lua` child loads no profile module and installs no hooks; startup median 61.54 ms with the profile off | 2026-12-15 |
 | P2 | done | `main` fcb345e..f99c9bd | `tests/run_all.sh` 104 passed, 0 failed, 0 skipped; syntax check 59 files, 0 failed; `:checkhealth core.levix` lists 35 tools incl. `tree-sitter`; startup median 59.04 ms with the profile off | 2026-12-15 |
-| P3 | done | `main` 9cffd73..8f025ec | `tests/run_all.sh` 152 passed, 0 failed, 0 skipped; syntax check 68 files, 0 failed; `git diff --check` clean; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`) | 2026-12-16 |
-| P3-R1 | done | `main` (single isolation hardening commit) | `tests/run_all.sh` 172 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean | 2026-12-20 |
-| P3-R2 | done | `main` (single probe-settlement hardening commit) | `tests/run_all.sh` 184 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-20 |
-| P3-R3 | done | `main` (single event-lifecycle commit) | `tests/run_all.sh` 206 passed, 0 failed, 0 skipped; syntax check 73 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-23 |
+| P3 | formally CLOSED | `main` 9cffd73..4ca0034 | initial P3 gate: `tests/run_all.sh` 152 passed, 0 failed, 0 skipped; syntax check 68 files, 0 failed; `git diff --check` clean; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); Final P3 Closure Audit accepted with documented Low findings; latest recorded runtime gate P3-R3 206 passed, 0 failed, 0 skipped; syntax check 73 files, 0 failed; closure audit did not rerun tests | 2026-12-27 |
+| P3-R1 | accepted | `main` (single isolation hardening commit) | `tests/run_all.sh` 172 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean | 2026-12-20 |
+| P3-R2 | accepted with four documented Low findings | `main` (single probe-settlement hardening commit) | `tests/run_all.sh` 184 passed, 0 failed, 0 skipped; syntax check 69 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-20 |
+| P3-R3 | accepted with two documented Low findings | `main` (single event-lifecycle commit) | `tests/run_all.sh` 206 passed, 0 failed, 0 skipped; syntax check 73 files, 0 failed; `test_cpp.lua` 53 passed; inactive gate `test_p1_profile.lua` 13 passed (`modules=0`); `git diff --check` clean; `lazy-lock.json` unchanged | 2026-12-23 |
+| P3-R4 | independently accepted as-is | `main` (uncommitted docs worktree) | Documentation-only remediation; independent post-implementation review accepted as-is; no tests rerun | 2026-12-26 |
+| P3 closure | closed | `main` | Final P3 Closure Audit: accepted with documented Low findings; human approval granted; P3 formally CLOSED | 2026-12-27 |
 | P4 | todo | | | |
 | P5 | todo | | | |
 | P6 | todo | | | |
@@ -160,6 +162,10 @@ Startup budget (profile off, median of 10 `--startuptime` runs): 59.04 ms (min 5
 
 ### P3 — Presets, build kinds, multiple build directories
 
+Status: P3-R1 accepted; P3-R2 accepted with four documented Low findings; P3-R3 accepted with two documented Low findings; P3-R4 independently accepted as-is; Final P3 Closure Audit accepted with documented Low findings; P3 formally CLOSED.
+
+The Final P3 Closure Audit was read-only and did not rerun tests; latest recorded P3 runtime gate remains P3-R3 (`tests/run_all.sh` 206 passed, 0 failed, 0 skipped; syntax check 73 files, 0 failed). No current-worktree runtime verification is claimed.
+
 * Task 3.0 (`9cffd73` — `fix(cpp): harden clean-dir validation`): hardened `validate_clean_dir` in `lua/core/levix/cpp/build.lua` using `vim.uv.fs_realpath`, root containment, missing-parent canonicalization for pre-configure `<root>/build`, and explicit `opts.allow_nested` / `opts.require_cache`. `tests/cpp_overkill/test_p3_clean.lua`: 7 passed, 0 failed, 0 skipped.
 * Task 3.1 (`25aa8fb` — `feat(cpp-overkill): presets reader`): pure `lua/core/levix/profiles/cpp_overkill/presets.lua` reading `CMakePresets.json` + `CMakeUserPresets.json` (`include`, `inherits`, `hidden`, host-OS conditions, path/env macros, unknown macros marked `unresolved`, schema/explicit `cmake_minimum`). `tests/cpp_overkill/test_p3_presets.lua`: 9 passed, 0 failed, 0 skipped.
 * Task 3.2 (`fc06c66` — `feat(cpp-overkill): build kinds`): pure `lua/core/levix/profiles/cpp_overkill/kinds.lua` mapping 7 kinds (`debug`, `release`, `relwithdebinfo`, `asan`, `tsan`, `msan`, `coverage`) to dedicated build dirs (`build` for `debug`, `build-<kind>` for others) and cache variables, enforcing `asan`+`tsan` conflict, Clang-only `msan`, and compiler-specific `coverage` flags. `tests/cpp_overkill/test_p3_kinds.lua`: 8 passed, 0 failed, 0 skipped.
@@ -215,7 +221,7 @@ Single focused commit: `fix(cpp-overkill): reject colliding build directories`.
 What changed:
 
 * `lua/core/levix/profiles/cpp_overkill/context.lua`: canonical path helpers (lexical normalize, longest existing ancestor realpath, component-aware comparisons), preset/kind collision validation across preset-vs-preset, preset-vs-kind and kind-vs-kind (equal paths and ancestor/descendant overlaps rejected; component siblings allowed; unresolved/unresolvable peers skipped; all seven kind dirs fail closed on canonicalization errors), kind validation recomputing all seven `kinds.order` dirs on every check, collision checks before CMake minimum-version verification, `M.set` refusal notifications without mutating persisted state, invalid preset/kind fallback to validated kind context / validated `debug` with invalid-context marking when fallback also collides, and `resolve()` preflight closures (`validate_build_dir`) with invalid-context refusal.
-* `lua/core/levix/cpp/build.lua`: optional profile-agnostic `validate_build_dir(build_dir, phase)` hook; configure preflight before spawn; build preflight before internal configure and again immediately before `cmake --build`; clean preflight before confirmation and final revalidation of both the profile hook and all independent clean checks (root, realpath containment, `CMakeCache.txt`, direct-kind rule) immediately before `vim.fn.delete`; failures notify, fail closed, release the operation lock and leave the tree untouched.
+* `lua/core/levix/cpp/build.lua`: optional profile-agnostic `validate_build_dir(build_dir, phase)` hook; configure preflight (`phase="configure"`) immediately before standalone or internal configure spawn; internal configure must succeed before build preflight (`phase="build"`) runs immediately before `cmake --build` (there is no separate parent-level build preflight before internal configure); clean preflight (`phase="clean"`) before confirmation and final revalidation of both the profile hook and all independent clean checks (root, realpath containment, `CMakeCache.txt`, direct-kind rule) immediately before `vim.fn.delete`; failures notify, fail closed, release the operation lock and leave the tree untouched.
 * `lua/core/levix/cpp/init.lua`: forwards `validate_build_dir` through CMake configure/build/clean options.
 * `tests/helpers/fixtures.lua`: preset fixture dirs moved to `<root>/preset-<preset>` so fixture presets stay disjoint from build-kind dirs; updated `tests/cpp_overkill/test_p3_context.lua` and `test_p3_build.lua` expectations.
 * `tests/cpp_overkill/test_p3_isolation.lua`: 20 tests covering preset/preset, preset/kind and kind/kind equality/nesting/siblings; symlink/escape/dangling/file-component/root canonicalization failures; symlinked roots; validation ordering before CMake probe; persistence preservation on refused set; unknown/invalid kind and invalid preset fallback; invalid-context configure/build/clean/pick behavior; preflight hook phases, throws, stale dirs, preset/build-preset/kind changes and retargeting; final clean preflight and independent-check failure paths and successful clean.
@@ -260,6 +266,13 @@ What changed:
 * `tests/cpp_overkill/test_p2_doctor.lua`: doctor/health coverage for probe-failure warnings and error details.
 * `README.md`: documents probe-failure reporting in the doctor.
 
+P3-R2 post-implementation review accepted with four Low findings:
+
+* **L1 — Malformed definition IDs:** a malformed `definition.id` (such as nil or NaN) can cause settlement to throw after the `settled` flag is set but before `pending` is decremented. This could leave `pending`/`probing` state stuck. Production registry definitions use valid IDs; this is an accepted Low finding, not a demonstrated production failure.
+* **L2 — Version-unknown presentation:** timeout, nonzero exit, or unparseable version output may still be represented as a healthy-looking `version unknown` result. This preserves existing P2 presentation behavior. Probe failure markers (`spawn_failed`/`probe_failed`) remain distinct warnings with error detail; an unavailable version string is not itself a probe-failure classification.
+* **L3 — Secondary waiter errors:** during synchronous probe-exception handling, secondary waiter callback errors are not fully surfaced in diagnostics. This is an accepted Low diagnostic limitation.
+* **L4 — Late no-op callback scheduling:** a late callback may schedule a no-op closure before its `settled` check. This is transient and does not create a persistent lifecycle/resource leak.
+
 P3-R2 gate evidence (on `main`, 2026-12-20):
 
 ```
@@ -293,10 +306,15 @@ What changed:
 * `lua/core/levix/cpp/events.lua`: profile-agnostic `LeVIXCppConfigured`, `LeVIXCppBuilt` and `LeVIXCppTestsFinished` User event emitters. Payloads copy the approved fields verbatim without path normalization; payload construction and `nvim_exec_autocmds` dispatch share one `pcall`, and fallback `vim.notify` reporting has its own `pcall`. Emitter errors never alter build results, retain the operation lock, suppress `on_done`, or affect later operations. `LeVIXCppTestsFinished` is a forward contract for P8 only; no runner or synthetic event emission exists yet.
 * `lua/core/levix/cpp/build.lua`:
   * `cmake_configure` emits `LeVIXCppConfigured` only on successful configure, after releasing the standalone lock and before `on_done`. Implicit configure sets `internal = true` and emits while the parent build owns the lock. Failed configure, preflight refusal, missing CMake and spawn failure emit nothing.
-  * `cmake_build` and `build_single` emit `LeVIXCppBuilt` exactly once for every accepted build attempt (a token returned by `begin_operation("build")`), after lock release and before `on_done`/binary callback. Preflight, missing compiler/CMake, implicit-configure failure and spawn failure all terminate through the same event path. Lock-rejected attempts emit nothing. Completed processes carry `exit_code` (including spawn failure `-1`); early and implicit-configure failures omit it.
+  * `cmake_build` and `build_single` emit `LeVIXCppBuilt` exactly once for every accepted build attempt under the current process callback contract (a token returned by `begin_operation("build")`), after lock release and before `on_done`/binary callback. Preflight, missing compiler/CMake, implicit-configure failure and spawn failure all terminate through the same event path. Lock-rejected attempts emit nothing. Completed processes carry `exit_code` (including spawn failure `-1`); early and implicit-configure failures omit it.
   * Single-file builds use pure `cache_dir_path` with the existing hash/path formula, preserve `M.cache_dir`, only create the cache dir after compiler resolution, and reuse the same path for compilation, output checks and event payload. Missing-compiler events do not create cache dirs.
   * Clean operations emit no lifecycle events; run/debug share the build path and emit one `LeVIXCppBuilt`; existing `LeVIXCppContextChanged` behavior is unchanged.
 * `tests/cpp_overkill/test_p3_events.lua`: 22 tests covering configure ordering and failure paths, exactly-once Built for CMake/single-file/early/spawn/implicit failures, lock rejection and reentrant listeners under the parent lock, repeated and deferred async operations, throwing listeners/dispatch/fallback notify/payload construction isolation, exact single-file cache path and no-mkdir missing compiler, clean no-events, run/debug single events, target-picker cancellation, TestsFinished contract shape and unchanged ContextChanged behavior.
+
+P3-R3 post-implementation review accepted with two Low findings:
+
+* **L1 — Duplicate or late callbacks:** the completion closures (`finish` in `cmake_configure`, `cmake_build` and `build_single`) have no settled guard. `end_operation(token)` checks token ownership only for releasing the operation slot; it does not make event emission or `on_done`/binary callback dispatch idempotent. A duplicate or late callback could re-emit `LeVIXCppConfigured`/`LeVIXCppBuilt` and call the completion callback more than once. Production `run_cmd` invokes each process callback once, so this is a defensive-hardening gap; lock-rejected attempts still emit nothing.
+* **L2 — Pre-existing reporting paths outside emitter isolation:** `M.show_output` and `vim.notify` calls on the normal configure/build/single-file paths before `finish` are not `pcall`-protected. A failure there can skip lifecycle emission and the completion callback and leave the operation lock held, as before R3. Only the new emitter's payload construction, User autocmd dispatch and fallback notification are isolated; this pre-existing behavior is out of R3 scope and not a regression.
 
 P3-R3 gate evidence (on `main`, 2026-12-23):
 
@@ -322,6 +340,78 @@ $ git diff --quiet -- lazy-lock.json; echo $?
 ```
 
 Pre-existing dirty files (`README.md`, `init.lua`, `lua/core/keymaps.lua`, `colors/dynamic.lua`, `lua/core/levix/dynamic.lua`) and `lazy-lock.json` were byte-identical to the pre-implementation baseline hashes.
+
+### Builder → Debugger Integration — Phase 2: Candidate Discovery (2026-12-28)
+
+Status: **CLOSED — ACCEPT WITH FINDINGS**. Independent post-implementation review completed: no Critical, High, or Medium findings; four documented Low findings; no remediation required before acceptance. Phase 1 records remain unchanged; Phase 3 not started.
+
+Review scope: `lua/core/levix/cpp/build.lua`, `lua/core/levix/profiles/cpp_overkill/context.lua`, `tests/cpp/test_candidates.lua`, plus existing callers/tests for compatibility.
+
+Independent review test evidence (as reported):
+
+```
+tests/cpp/test_candidates.lua                         8 passed, 0 failed, 0 skipped
+tests/cpp/test_cpp.lua                               53 passed, 0 failed, 0 skipped
+tests/cpp/test_build_result.lua                      11 passed, 0 failed, 0 skipped
+tests/cpp_overkill/test_p3_context.lua               15 passed, 0 failed, 0 skipped
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false tests/run_all.sh
+TOTAL                                               225 passed, 0 failed, 0 skipped
+run_all: OK
+syntax check: 76 files, 0 failed
+git diff --check / git diff --cached --check: clean
+```
+
+Accepted Low findings:
+
+* **L1 — Raw Makefile `link.txt` path derivation can normalize paths.** `scan_link_txt` derives the bindir with `vim.fs.dirname` (`lua/core/levix/cpp/build.lua:955-966`, especially `958`), which collapses repeated slashes. With a raw `build_dir` ending in `//`, target metadata yields a normalized path while the executable scan retains the raw double slash; discovery returns the declared path and counts the scanned executable as skipped (`build.lua:1114-1127`, `1148-1149`). A generator emitting `-o ./app` can similarly produce a declared path distinct from the scanned path. Affects raw-path preservation and diagnostic `skipped` count only; it does not select the wrong executable.
+* **L2 — Timestamp retrieval failure is reported as `mtime = 0` and `unchanged = true`.** `file_mtime(path) or 0` (`build.lua:66-71`, `791`, `1125`) conflates failed/unknown `stat` with epoch 0. With `started > 0`, the candidate is marked `unchanged = true` (`1136`, `1146`); with no metadata and `started = 0`, the synthetic mtime satisfies `mtime >= started` and can be accepted. Misleads provenance metadata under transient stat failure; unknown timestamp is not distinguishable from real timestamp.
+* **L3 — No tolerance for filesystem timestamp granularity or clock skew in timestamp fallback.** `walltime()` uses microsecond wall clock (`build.lua:115-123`) while filesystem `mtime` may be coarse/truncated or clock-skewed (`66-71`). A freshly produced artifact whose recorded mtime falls below `started` is rejected as unverifiable without metadata, or marked `unchanged = true` when declared (`1136`, `1146`). Limited to metadata-unavailable fallback and coarse-resolution filesystems; no fractional/truncation-boundary tests exist.
+* **L4 — Early discovery failures omit `result.match` when `opts.target` is supplied.** `discovery_result` and early validation returns (`build.lua:1080-1097`) run before the optional match block (`1192-1194`), so invalid state/build-dir with `opts.target` returns `match = nil`; valid empty-dir discovery returns `match.status = "not_found"`. Inconsistent result shape for callers that always inspect `result.match` when supplying `opts.target`.
+
+### Builder → Debugger Integration — Phase 3: Operation-local Build Results (2026-12-29)
+
+Status: **CLOSED — ACCEPT WITH FINDINGS**. Implementation complete; independent post-implementation review complete; final verdict: ACCEPT WITH FINDINGS; no mandatory remediation required before closure; Phase 3 is formally closed.
+
+Implementation:
+
+* Operation-local build results: each accepted build owns a private operation record and returns a finalized Build Result, independent of mutable caller/project/profile state.
+* Immutable operation snapshots captured after lock acquisition, including recursive `cache_variables` copies, single-read `build_dir`, and a captured `validate_build_dir` callback.
+* Exactly-once finalization and settlement: one `build_result.finalize()` call per accepted build; success order is finalized result → `M.last` → owned lock release → protected event → callback; finalization failure releases the owned lock, reports protected, and invokes the legacy one-argument callback without a result, mirror event, or `M.last` write.
+* Internal versus standalone configure ownership: internal configure runs under the parent build lock and ignores late/duplicate completion; standalone configure preserves its own operation lock, event ordering, and callback contract.
+* Event failure isolation through protected caller-side emission/reporting and the existing event emitter protection.
+* Explicit finalized-result consumption by Run/Debug through `build.discover_candidates()`; production Run/Debug no longer read the legacy `M.last` mirror.
+* `M.last` preserved as the legacy compatibility mirror, updated only on successful settlement.
+
+Independent verification (independently rerun during review, not merely implementation-reported):
+
+```
+$ tests/run_all.sh
+TOTAL                                                247 passed   0 failed   0 skipped
+run_all: OK
+
+$ nvim --headless -u NONE -l tests/helpers/syntax_check.lua .
+syntax check: 78 files, 0 failed
+
+$ git diff --check
+(no output; clean)
+
+$ git diff --cached --check
+(no output; clean)
+```
+
+Accepted Low findings:
+
+* **L1 — Snapshot exception can strand the operation lock.** Location: `lua/core/levix/cpp/build.lua`. Post-lock option snapshot failures can escape before asynchronous completion and leave the operation lock held. Classified Low because normal built-in commands use plain validated option tables. Accepted without remediation.
+* **L2 — Duplicate-basename target preference can select the first candidate.** Location: `lua/core/levix/cpp/init.lua`. Duplicate candidate basenames may cause Run/Debug to select the first match instead of reporting ambiguity. This is a correctness risk and should remain explicitly tracked for a separate future task. Existing behavior is retained for now; no Phase 3 remediation.
+* **L3 — Single-file `silent_success` snapshot test is vacuous.** Location: `tests/cpp/test_build_operation.lua`. The synchronous test stub completes before caller options are mutated. The implementation currently snapshots the option correctly, but the test does not prove asynchronous snapshot isolation. Accepted without remediation.
+
+Closure boundary:
+
+* These findings are accepted and remain documented.
+* No code remediation was performed.
+* Phase 1 and Phase 2 remain unchanged.
+* Phase 4 has not started.
+* Any future L2 correction must be a separately scoped task.
 
 ## Blockers
 
@@ -355,4 +445,6 @@ Pre-existing dirty files (`README.md`, `init.lua`, `lua/core/keymaps.lua`, `colo
 - (2026-12-20) P3-R1 keeps `build.lua` free of profile requires; optional `validate_build_dir` hooks only protect profile-mediated configure/build/clean operations, while direct low-level build API callers retain the independent clean-path safety only. Selection/preflight checks inspect current filesystem state and cannot eliminate residual TOCTOU races (symlink swaps/concurrent changes after validation).
 - (2026-12-20) `tests/helpers/fixtures.lua` moved `cmake_presets` binary dirs from `<root>/build-<preset>` to `<root>/preset-<preset>` because `release` would now legitimately collide with the reserved `build-release` kind directory.
 - (2026-12-20) P3-R2 keeps the P2 session-cache semantics: no automatic invalidation and no generation counter. Exactly-once per-entry settlement plus the `probe_all` completion guard make late callbacks harmless, so a completed cache can no longer be mutated by an old process callback. Spawn/probe failures remain cached until Neovim restarts, and rows now report them as warnings instead of healthy "version unknown" entries. Missing-only batches still complete synchronously, preserving the P2 timing contract; batches with at least one spawn remain asynchronous.
-- (2026-12-23) P3-R3 emits `LeVIXCppBuilt` once for every accepted build attempt and `LeVIXCppConfigured` only for successful configures. Internal configure events fire while the parent build holds the operation lock; standalone events fire after lock release and before completion callbacks. `LeVIXCppTestsFinished` remains contract-only until P8 adds the test runner; it has no active emitter path yet.
+- (2026-12-23) P3-R3 emits `LeVIXCppBuilt` once for every accepted build attempt under the current process callback contract and `LeVIXCppConfigured` only for successful configures. Internal configure events fire while the parent build holds the operation lock; standalone events fire after lock release and before completion callbacks. `LeVIXCppTestsFinished` remains contract-only until P8 adds the test runner; it has no active emitter path yet.
+- (2026-12-27) P3 formally CLOSED following the Final P3 Closure Audit (accepted with documented Low findings) and explicit human approval. P3-R1 accepted; P3-R2 accepted with four documented Low findings; P3-R3 accepted with two documented Low findings; P3-R4 independently accepted as-is. The closure audit did not rerun tests; latest recorded P3 runtime gate remains P3-R3 (`tests/run_all.sh` 206 passed, 0 failed, 0 skipped; syntax check 73 files, 0 failed). Accepted Low findings remain documented and are not claimed fixed; P3-R1 TOCTOU/profile-hook limitations remain documented. Next planned work is the separate Builder → Debugger integration task, not P4 implementation.
+- (2026-12-28) Builder → Debugger Integration Phase 2 (Candidate Discovery) formally CLOSED with verdict ACCEPT WITH FINDINGS: no Critical, High, or Medium findings; four accepted Low findings (L1-L4); no remediation required before acceptance. Phase 1 records unchanged; Phase 3 not started.

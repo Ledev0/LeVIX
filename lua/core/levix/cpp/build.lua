@@ -3,15 +3,17 @@
 -- builds via an external cache dir, CMake configure/build/clean, quickfix
 -- population, executable discovery and target-aware run selection.
 --
--- M.last tracks the most recent build:
+-- M.last is a compatibility mirror of the most recent settled build:
 --   { ok, binary?, started?, project }
--- Run/debug are gated by the build callback result. CMake artifacts are
--- verified against executable targets declared by the generated build system
--- (Ninja edges / CMake link.txt) before they are offered for execution.
+-- Production run/debug consume the finalized operation result instead. CMake
+-- artifacts are verified against executable targets declared by the generated
+-- build system (Ninja edges / CMake link.txt) before they are offered for
+-- execution.
 
 local M = {}
 
 local events = require("core.levix.cpp.events")
+local build_result = require("core.levix.cpp.build_result")
 
 M.last = nil
 --- Single operation lock: true while a build, configure, or clean owns the slot.
@@ -47,6 +49,17 @@ local TARGET_SCAN_SKIP_DIRS = {
 
 local function uv()
 	return vim.uv or vim.loop
+end
+
+--- Join a raw path prefix and a child without normalizing either part.
+---@param base string
+---@param child string
+---@return string
+local function join_child(base, child)
+	if base:sub(-1) == "/" then
+		return base .. child
+	end
+	return base .. "/" .. child
 end
 
 --- Filesystem mtime as wall-clock seconds, or nil when the file is missing.
@@ -467,11 +480,174 @@ local function end_operation(token)
 	M.building = false
 end
 
+local function clone_cache_variables(value)
+	if value == nil then
+		return nil
+	end
+	if type(value) ~= "table" then
+		return value
+	end
+	return vim.deepcopy(value)
+end
+
+local function new_build_operation(token, fields)
+	return {
+		id = token.id,
+		token = token,
+		kind = "build",
+		project_kind = fields.project_kind,
+		root = fields.root,
+		build_dir = fields.build_dir,
+		source = fields.source,
+		started = walltime(),
+		config = fields.config,
+		settled = false,
+	}
+end
+
+local function legacy_last_from_result(result)
+	if not result.ok then
+		return { ok = false }
+	end
+	if result.project_kind == "single" then
+		return {
+			ok = true,
+			binary = result.artifact,
+			started = result.started,
+			project = { kind = "single", source = result.source },
+		}
+	end
+	return {
+		ok = true,
+		started = result.started,
+		project = { kind = "cmake", root = result.root },
+	}
+end
+
+local function safe_tostring(value)
+	local ok, text = pcall(tostring, value)
+	if ok then
+		return text
+	end
+	return "<unprintable error>"
+end
+
+local function report_event_failure(event, err)
+	pcall(function()
+		vim.notify(
+			"LeVIX: " .. event .. " event failed: " .. safe_tostring(err),
+			vim.log.levels.ERROR,
+			{ title = "LeVIX C++" }
+		)
+	end)
+end
+
+local function build_event_info(op, result)
+	if op.project_kind == "single" then
+		return {
+			root = op.root,
+			build_dir = op.build_dir,
+			project_kind = "single",
+			ok = result.ok,
+			source = op.source,
+			exit_code = op.exit_code,
+		}
+	end
+	return {
+		root = op.root,
+		build_dir = op.build_dir,
+		project_kind = "cmake",
+		ok = result.ok,
+		configure_preset = op.config.configure_preset,
+		build_preset = op.config.build_preset,
+		exit_code = op.exit_code,
+	}
+end
+
+local function emit_built_protected(op, result)
+	local called, err = pcall(function()
+		events.built(build_event_info(op, result))
+	end)
+	if not called then
+		report_event_failure("LeVIXCppBuilt", err)
+	end
+end
+
+local function emit_configured_protected(info)
+	local called, err = pcall(function()
+		events.configured(info)
+	end)
+	if not called then
+		report_event_failure("LeVIXCppConfigured", err)
+	end
+end
+
+local function report_finalization_failure(failure)
+	pcall(function()
+		notify("build result finalization failed: " .. safe_tostring(failure), vim.log.levels.ERROR)
+	end)
+end
+
+local function settle_build_operation(op, outcome, on_done)
+	if op.settled then
+		return
+	end
+	op.settled = true
+
+	op.exit_code = outcome.exit_code
+	op.artifact = outcome.artifact
+	op.reason = outcome.reason
+	op.metadata = outcome.metadata
+
+	local spec = {
+		ok = outcome.ok == true,
+		project_kind = op.project_kind,
+		root = op.root,
+		build_dir = op.build_dir,
+		source = op.source,
+		started = op.started,
+		exit_code = op.exit_code,
+		artifact = op.artifact,
+		resolution = "not_requested",
+		reason = op.reason,
+		metadata = op.metadata,
+	}
+	local called, result, err = pcall(build_result.finalize, spec)
+	if not called or type(result) ~= "table" or err ~= nil then
+		local failure
+		if called then
+			failure = err or "build_result.finalize returned no result"
+		else
+			failure = result
+		end
+		end_operation(op.token)
+		report_finalization_failure(failure)
+		local legacy_failure = nil
+		if op.project_kind == "cmake" then
+			legacy_failure = false
+		end
+		on_done(legacy_failure)
+		return
+	end
+
+	op.result = result
+	M.last = legacy_last_from_result(result)
+	end_operation(op.token)
+	emit_built_protected(op, result)
+	local legacy_value
+	if op.project_kind == "single" then
+		legacy_value = result.ok and result.artifact or nil
+	else
+		legacy_value = result.ok == true
+	end
+	on_done(legacy_value, result)
+end
+
 -- ── single-file builds ──────────────────────────────────────────────────────
 
---- Build one source file. on_done(binary|nil).
+--- Build one source file. on_done(binary|nil, result?).
 ---@param source string
----@param on_done? fun(binary: string|nil)
+---@param on_done? fun(binary: string|nil, result?: table)
 ---@param opts? table { silent_success?: boolean } suppress the output float on success
 function M.build_single(source, on_done, opts)
 	on_done = on_done or function() end
@@ -483,36 +659,35 @@ function M.build_single(source, on_done, opts)
 		return
 	end
 
-	local ext = vim.fn.fnamemodify(source, ":e"):lower()
 	local cwd = vim.fn.fnamemodify(source, ":h")
 	local dir = cache_dir_path(source)
-	local function finish(binary, exit_code)
-		end_operation(token)
-		events.built({
-			root = cwd,
-			build_dir = dir,
-			project_kind = "single",
-			ok = binary ~= nil,
-			source = source,
-			exit_code = exit_code,
-		})
-		on_done(binary)
+	local op = new_build_operation(token, {
+		project_kind = "single",
+		root = cwd,
+		build_dir = dir,
+		source = source,
+		config = { silent_success = not not opts.silent_success },
+	})
+	local function finish(outcome)
+		settle_build_operation(op, outcome, on_done)
 	end
 
+	local ext = vim.fn.fnamemodify(source, ":e"):lower()
 	local compiler = M.find_compiler_for(ext)
 	if not compiler then
-		M.last = { ok = false }
 		notify("no compiler found for ." .. ext .. " (g++/clang++/gcc on PATH)", vim.log.levels.ERROR)
-		finish(nil)
+		finish({ ok = false, reason = "compiler not found for ." .. ext })
 		return
 	end
 
 	vim.fn.mkdir(dir, "p")
 	local output = dir .. "/" .. vim.fn.fnamemodify(source, ":t:r")
 	local cmd = M.single_file_cmd({ compiler = compiler, source = source, output = output, ext = ext })
-	local started = walltime()
 
 	M.run_cmd(cmd, { cwd = cwd }, function(code, out, err)
+		if op.settled then
+			return
+		end
 		local lines = {}
 		vim.list_extend(lines, out)
 		vim.list_extend(lines, err)
@@ -520,15 +695,21 @@ function M.build_single(source, on_done, opts)
 		M.set_quickfix(items)
 
 		if code == 0 and vim.fn.filereadable(output) == 1 then
-			if not opts.silent_success then
+			if not op.config.silent_success then
 				M.show_output("LeVIX C++ Build", lines)
 			end
-			M.last = { ok = true, binary = output, started = started, project = { kind = "single", source = source } }
 			notify("build ok → " .. output)
-			finish(output, code)
+			finish({ ok = true, artifact = output, exit_code = code })
 		else
 			M.show_output("LeVIX C++ Build", lines)
-			M.last = { ok = false }
+			local reason
+			if code == -1 then
+				reason = "build command failed to start"
+			elseif code ~= 0 then
+				reason = "build failed with exit code " .. tostring(code)
+			else
+				reason = "compiler produced no readable output"
+			end
 			notify(
 				string.format(
 					"build failed (exit %d)%s",
@@ -537,7 +718,7 @@ function M.build_single(source, on_done, opts)
 				),
 				vim.log.levels.ERROR
 			)
-			finish(nil, code)
+			finish({ ok = false, exit_code = code, reason = reason })
 		end
 	end)
 end
@@ -557,25 +738,54 @@ end
 function M.cmake_configure(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
-	local build_dir = opts.build_dir and vim.fs.normalize(opts.build_dir) or (root .. "/build")
-	local fresh = vim.fn.filereadable(build_dir .. "/CMakeCache.txt") == 0
+	-- Lock-mode dispatch only: avoid metatable option reads before the lock.
+	local is_internal = rawget(opts, "internal") == true
 
 	local token
-	if not opts.internal then
+	if not is_internal then
 		token = begin_operation("configure")
 		if not token then
 			on_done(false)
 			return
 		end
 	end
+
+	local requested_build_dir = opts.build_dir
+	local build_dir = requested_build_dir and vim.fs.normalize(requested_build_dir) or (root .. "/build")
+	local fresh = vim.fn.filereadable(build_dir .. "/CMakeCache.txt") == 0
+	local config = {
+		internal = is_internal,
+		silent_success = not not opts.silent_success,
+		configure_preset = opts.configure_preset,
+		cache_variables = clone_cache_variables(opts.cache_variables),
+		validate_build_dir = opts.validate_build_dir,
+		owner_active = opts._owner_active,
+	}
+	local configure_settled = false
+	local function owner_allows()
+		if not config.owner_active then
+			return true
+		end
+		local called, active = pcall(config.owner_active)
+		return called and active and true or false
+	end
 	local function finish(ok)
-		end_operation(token)
+		if configure_settled then
+			return
+		end
+		configure_settled = true
+		if not owner_allows() then
+			return
+		end
+		if token then
+			end_operation(token)
+		end
 		if ok then
-			events.configured({
+			emit_configured_protected({
 				root = root,
 				build_dir = build_dir,
-				configure_preset = opts.configure_preset,
-				internal = not not opts.internal,
+				configure_preset = config.configure_preset,
+				internal = config.internal,
 			})
 		end
 		on_done(ok)
@@ -588,8 +798,8 @@ function M.cmake_configure(root, on_done, opts)
 	end
 
 	local cmd
-	if opts.configure_preset then
-		cmd = { "cmake", "--preset", opts.configure_preset }
+	if config.configure_preset then
+		cmd = { "cmake", "--preset", config.configure_preset }
 		vim.list_extend(cmd, { "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" })
 	else
 		cmd = { "cmake", "-S", root, "-B", build_dir, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" }
@@ -597,19 +807,19 @@ function M.cmake_configure(root, on_done, opts)
 			vim.list_extend(cmd, { "-G", "Ninja" })
 		end
 		-- Only pick a build type for fresh caches: never override user config.
-		if fresh and not (opts.cache_variables and opts.cache_variables.CMAKE_BUILD_TYPE) then
+		if fresh and not (config.cache_variables and config.cache_variables.CMAKE_BUILD_TYPE) then
 			vim.list_extend(cmd, { "-DCMAKE_BUILD_TYPE=Debug" })
 		end
 	end
-	if fresh and opts.cache_variables then
-		local keys = vim.tbl_keys(opts.cache_variables)
+	if fresh and config.cache_variables then
+		local keys = vim.tbl_keys(config.cache_variables)
 		table.sort(keys)
 		for _, key in ipairs(keys) do
-			vim.list_extend(cmd, { "-D" .. key .. "=" .. tostring(opts.cache_variables[key]) })
+			vim.list_extend(cmd, { "-D" .. key .. "=" .. tostring(config.cache_variables[key]) })
 		end
 	end
 
-	local pf_ok, pf_err = preflight_build_dir(opts, build_dir, "configure")
+	local pf_ok, pf_err = preflight_build_dir(config, build_dir, "configure")
 	if not pf_ok then
 		notify("refusing to configure: " .. tostring(pf_err), vim.log.levels.ERROR)
 		finish(false)
@@ -617,12 +827,19 @@ function M.cmake_configure(root, on_done, opts)
 	end
 
 	M.run_cmd(cmd, { cwd = root }, function(code, out, err)
+		if configure_settled then
+			return
+		end
+		if not owner_allows() then
+			configure_settled = true
+			return
+		end
 		local lines = {}
 		vim.list_extend(lines, out)
 		vim.list_extend(lines, err)
 
 		if code == 0 then
-			if not opts.silent_success then
+			if not config.silent_success then
 				M.show_output("LeVIX C++ Configure", lines)
 			end
 			notify("cmake configure ok (" .. build_dir .. ")")
@@ -637,7 +854,7 @@ end
 
 --- Build a CMake project, configuring first when the cache or compile DB is missing.
 ---@param root string
----@param on_done? fun(ok: boolean)
+---@param on_done? fun(ok: boolean, result?: table)
 ---@param opts? table { silent_success?: boolean, build_dir?: string,
 ---   build_preset?: string, configure_preset?: string, cache_variables?: table }
 ---   build_preset uses `cmake --build --preset`; configure_preset and
@@ -645,70 +862,78 @@ end
 function M.cmake_build(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
-	local build_dir = opts.build_dir and vim.fs.normalize(opts.build_dir) or (root .. "/build")
 
 	local token = begin_operation("build")
 	if not token then
 		on_done(false)
 		return
 	end
-	local function finish(ok, exit_code)
-		end_operation(token)
-		events.built({
-			root = root,
-			build_dir = build_dir,
-			project_kind = "cmake",
-			ok = ok,
-			configure_preset = opts.configure_preset,
-			build_preset = opts.build_preset,
-			exit_code = exit_code,
-		})
-		on_done(ok)
+
+	local requested_build_dir = opts.build_dir
+	local build_dir = requested_build_dir and vim.fs.normalize(requested_build_dir) or (root .. "/build")
+	local config = {
+		silent_success = not not opts.silent_success,
+		configure_preset = opts.configure_preset,
+		build_preset = opts.build_preset,
+		cache_variables = clone_cache_variables(opts.cache_variables),
+		validate_build_dir = opts.validate_build_dir,
+	}
+	local op = new_build_operation(token, {
+		project_kind = "cmake",
+		root = root,
+		build_dir = build_dir,
+		source = nil,
+		config = config,
+	})
+	local function finish(outcome)
+		settle_build_operation(op, outcome, on_done)
 	end
 
-	local started = walltime()
-
 	local function do_build()
+		if op.settled then
+			return
+		end
 		if vim.fn.executable("cmake") ~= 1 then
-			M.last = { ok = false }
 			notify("cmake not found on PATH — install CMake or fix $PATH", vim.log.levels.ERROR)
-			finish(false)
+			finish({ ok = false, reason = "cmake not found on PATH" })
 			return
 		end
 		local cmd
-		if opts.build_preset then
-			cmd = { "cmake", "--build", "--preset", opts.build_preset, "--parallel" }
+		if op.config.build_preset then
+			cmd = { "cmake", "--build", "--preset", op.config.build_preset, "--parallel" }
 		else
-			cmd = { "cmake", "--build", build_dir, "--parallel" }
+			cmd = { "cmake", "--build", op.build_dir, "--parallel" }
 		end
-		local pf_ok, pf_err = preflight_build_dir(opts, build_dir, "build")
+		local pf_ok, pf_err = preflight_build_dir(op.config, op.build_dir, "build")
 		if not pf_ok then
-			M.last = { ok = false }
 			notify("refusing to build: " .. tostring(pf_err), vim.log.levels.ERROR)
-			finish(false)
+			finish({ ok = false, reason = tostring(pf_err or "build directory validation failed") })
 			return
 		end
-		M.run_cmd(cmd, { cwd = root }, function(code, out, err)
+		M.run_cmd(cmd, { cwd = op.root }, function(code, out, err)
+			if op.settled then
+				return
+			end
 			local lines = {}
 			vim.list_extend(lines, out)
 			vim.list_extend(lines, err)
-			local items = M.parse_diagnostics(lines, root)
+			local items = M.parse_diagnostics(lines, op.root)
 			M.set_quickfix(items)
 
 			if code == 0 then
-				if not opts.silent_success then
+				if not op.config.silent_success then
 					M.show_output("LeVIX C++ Build", lines)
 				end
-				M.last = {
-					ok = true,
-					started = started,
-					project = { kind = "cmake", root = root },
-				}
 				notify("cmake build ok")
-				finish(true, code)
+				finish({ ok = true, exit_code = code })
 			else
 				M.show_output("LeVIX C++ Build", lines)
-				M.last = { ok = false }
+				local reason
+				if code == -1 then
+					reason = "build command failed to start"
+				else
+					reason = "build failed with exit code " .. tostring(code)
+				end
 				notify(
 					string.format(
 						"cmake build failed (exit %d)%s",
@@ -717,28 +942,42 @@ function M.cmake_build(root, on_done, opts)
 					),
 					vim.log.levels.ERROR
 				)
-				finish(false, code)
+				finish({ ok = false, exit_code = code, reason = reason })
 			end
 		end)
 	end
 
-	local cache = vim.fn.filereadable(build_dir .. "/CMakeCache.txt") == 1
-	local compile_db = vim.fn.filereadable(build_dir .. "/compile_commands.json") == 1
+	local cache = vim.fn.filereadable(op.build_dir .. "/CMakeCache.txt") == 1
+	local compile_db = vim.fn.filereadable(op.build_dir .. "/compile_commands.json") == 1
 	if not cache or not compile_db then
+		local configure_consumed = false
 		M.cmake_configure(root, function(ok)
+			if configure_consumed then
+				return
+			end
+			configure_consumed = true
+			if op.settled then
+				return
+			end
 			if ok then
 				do_build()
 			else
-				M.last = { ok = false }
-				finish(false)
+				finish({
+					ok = false,
+					reason = "implicit cmake configure failed",
+					metadata = { phase = "configure" },
+				})
 			end
 		end, {
-			silent_success = opts.silent_success,
+			silent_success = op.config.silent_success,
 			internal = true,
-			build_dir = build_dir,
-			configure_preset = opts.configure_preset,
-			cache_variables = opts.cache_variables,
-			validate_build_dir = opts.validate_build_dir,
+			build_dir = op.build_dir,
+			configure_preset = op.config.configure_preset,
+			cache_variables = clone_cache_variables(op.config.cache_variables),
+			validate_build_dir = op.config.validate_build_dir,
+			_owner_active = function()
+				return not op.settled
+			end,
 		})
 	else
 		do_build()
@@ -747,9 +986,13 @@ end
 
 --- Walk the build dir for executable files (depth-limited, skips CMakeFiles,
 --- fetched deps and test scaffolding; newest first).
+--- Public compatibility mode normalizes paths; opts.raw_paths preserves them.
 ---@param build_dir string
+---@param opts? { raw_paths?: boolean }
 ---@return table[] { name, path, mtime }
-function M.find_executables(build_dir)
+function M.find_executables(build_dir, opts)
+	local raw = opts and opts.raw_paths == true
+	local root = raw and build_dir or vim.fs.normalize(build_dir)
 	local acc = {}
 	local u = uv()
 
@@ -766,7 +1009,7 @@ function M.find_executables(build_dir)
 			if not name then
 				break
 			end
-			local path = dir .. "/" .. name
+			local path = join_child(dir, name)
 			if kind == "directory" then
 				if not SKIP_DIRS[name] then
 					walk(path, depth + 1)
@@ -779,7 +1022,7 @@ function M.find_executables(build_dir)
 		end
 	end
 
-	walk(vim.fs.normalize(build_dir), 1)
+	walk(root, 1)
 	table.sort(acc, function(a, b)
 		if a.mtime ~= b.mtime then
 			return a.mtime > b.mtime
@@ -787,6 +1030,30 @@ function M.find_executables(build_dir)
 		return a.path < b.path
 	end)
 	return acc
+end
+
+--- Split the outputs/rule of a Ninja build edge, ignoring escaped colons.
+---@param line string
+---@return string|nil outputs, string|nil rule
+local function split_ninja_build(line)
+	local body = line:match("^build%s+(.*)$")
+	if not body then
+		return nil, nil
+	end
+	local i, n = 1, #body
+	while i <= n do
+		local ch = body:sub(i, i)
+		if ch == "$" and i < n then
+			i = i + 2
+		elseif ch == ":" then
+			local outputs = body:sub(1, i - 1)
+			local rule = body:sub(i + 1):match("^%s+(%S+)")
+			return outputs, rule
+		else
+			i = i + 1
+		end
+	end
+	return nil, nil
 end
 
 --- First output token of a Ninja build edge. Ninja escapes spaces as "$ ".
@@ -859,11 +1126,14 @@ end
 
 --- Paths of executable targets declared by the generated build system.
 --- Ninja edges use `...EXECUTABLE_LINKER...`; Makefiles use link.txt with -o.
+--- Public compatibility mode normalizes paths; opts.raw_paths preserves them.
 ---@param build_dir string
+---@param opts? { raw_paths?: boolean }
 ---@return string[] declared sorted absolute paths
 ---@return string|nil reason when no target metadata is available
-function M.find_target_executables(build_dir)
-	local root = vim.fs.normalize(build_dir)
+function M.find_target_executables(build_dir, opts)
+	local raw = opts and opts.raw_paths == true
+	local root = raw and build_dir or vim.fs.normalize(build_dir)
 	local declared, seen = {}, {}
 	local u = uv()
 
@@ -871,7 +1141,7 @@ function M.find_target_executables(build_dir)
 	-- are build scaffolding or fetched dependencies, not user-facing targets.
 	local function in_skipped_output(path)
 		local rel = path
-		local prefix = root .. "/"
+		local prefix = root:sub(-1) == "/" and root or (root .. "/")
 		if rel:sub(1, #prefix) == prefix then
 			rel = rel:sub(#prefix + 1)
 		end
@@ -888,9 +1158,11 @@ function M.find_target_executables(build_dir)
 			return
 		end
 		if path:sub(1, 1) ~= "/" then
-			path = (base or root) .. "/" .. path
+			path = join_child(base or root, path)
 		end
-		path = vim.fs.normalize(path)
+		if not raw then
+			path = vim.fs.normalize(path)
+		end
 		local name = vim.fn.fnamemodify(path, ":t")
 		if name == "" or is_library(name) or in_skipped_output(path) or seen[path] then
 			return
@@ -901,7 +1173,7 @@ function M.find_target_executables(build_dir)
 
 	local function scan_ninja(path)
 		for _, line in ipairs(vim.fn.readfile(path)) do
-			local outputs, rule = line:match("^build%s+(.-):%s+(%S+)")
+			local outputs, rule = split_ninja_build(line)
 			if outputs and rule and rule:find("EXECUTABLE_LINKER", 1, true) then
 				add(first_ninja_output(outputs))
 			end
@@ -930,11 +1202,11 @@ function M.find_target_executables(build_dir)
 	-- scaffolding directories are skipped entirely.
 	local visited = {}
 	local function walk(dir)
-		local norm = vim.fs.normalize(dir)
-		if visited[norm] then
+		local key = raw and dir or vim.fs.normalize(dir)
+		if visited[key] then
 			return
 		end
-		visited[norm] = true
+		visited[key] = true
 
 		local fd = u.fs_scandir(dir)
 		if not fd then
@@ -945,7 +1217,7 @@ function M.find_target_executables(build_dir)
 			if not name then
 				break
 			end
-			local path = dir .. "/" .. name
+			local path = join_child(dir, name)
 			if kind == "directory" then
 				if name == "CMakeFiles" then
 					local dirs = u.fs_scandir(path)
@@ -956,7 +1228,7 @@ function M.find_target_executables(build_dir)
 								break
 							end
 							if child_kind == "directory" and child:sub(-4) == ".dir" then
-								local link = path .. "/" .. child .. "/link.txt"
+								local link = join_child(join_child(path, child), "link.txt")
 								if vim.fn.filereadable(link) == 1 then
 									scan_link_txt(link)
 								end
@@ -980,27 +1252,85 @@ function M.find_target_executables(build_dir)
 	return declared, nil
 end
 
---- Resolve executable candidates for run/debug after a successful build.
---- Declared target paths are accepted even when they are older than the build
---- (unchanged sibling targets are legitimate). Without target metadata, only
---- artifacts modified after the build started are accepted; anything else is
---- reported as unverifiable instead of being executed.
----@param build_dir string
----@param last? table build result (defaults to M.last)
----@return table { candidates, verified, target_aware, skipped, reason? }
-function M.resolve_executables(build_dir, last)
-	last = last or M.last
-	if not last or not last.ok then
-		return {
-			candidates = {},
-			verified = false,
-			target_aware = false,
-			skipped = 0,
-			reason = "the last build did not succeed",
-		}
+--- Match a discovered candidate explicitly by exact raw path and/or exact
+--- candidate name. A string selector is name-only shorthand. No path
+--- normalization or basename fallback is applied. Duplicate matches are
+--- reported as ambiguous and never resolved to the first candidate.
+---@param candidates table[]|nil
+---@param selector string|{ path?: string, name?: string }
+---@return table { status: "matched"|"ambiguous"|"not_found"|"invalid", candidate?: table, matches: table[], reason?: string }
+function M.match_candidate(candidates, selector)
+	if type(candidates) ~= "table" then
+		return { status = "invalid", matches = {}, reason = "candidates must be an array" }
+	end
+	local spec
+	if type(selector) == "string" then
+		spec = { name = selector }
+	elseif type(selector) == "table" then
+		spec = selector
+	else
+		return { status = "invalid", matches = {}, reason = "target selector must be a string or table" }
+	end
+	if spec.path == nil and spec.name == nil then
+		return { status = "invalid", matches = {}, reason = "target selector requires a path or name" }
+	end
+	if spec.path ~= nil and (type(spec.path) ~= "string" or spec.path == "") then
+		return { status = "invalid", matches = {}, reason = "target path must be a non-empty string" }
+	end
+	if spec.name ~= nil and (type(spec.name) ~= "string" or spec.name == "") then
+		return { status = "invalid", matches = {}, reason = "target name must be a non-empty string" }
 	end
 
-	local declared = M.find_target_executables(build_dir)
+	local matches = {}
+	for _, candidate in ipairs(candidates) do
+		if type(candidate) == "table" then
+			local path_ok = spec.path == nil or candidate.path == spec.path
+			local name_ok = spec.name == nil or candidate.name == spec.name
+			if path_ok and name_ok then
+				matches[#matches + 1] = candidate
+			end
+		end
+	end
+
+	if #matches == 0 then
+		return { status = "not_found", matches = matches, reason = "no discovered candidate matches the target" }
+	end
+	if #matches > 1 then
+		return {
+			status = "ambiguous",
+			matches = matches,
+			reason = string.format("%d candidates match the target", #matches),
+		}
+	end
+	return { status = "matched", candidate = matches[1], matches = matches }
+end
+
+local function discovery_result(reason)
+	return {
+		candidates = {},
+		verified = false,
+		target_aware = false,
+		skipped = 0,
+		reason = reason,
+	}
+end
+
+local function discover_impl(build_dir, state, opts, normalize_paths)
+	opts = type(opts) == "table" and opts or {}
+	if type(build_dir) ~= "string" or build_dir == "" then
+		return discovery_result("build directory is missing")
+	end
+	if type(state) ~= "table" or state.ok ~= true then
+		return discovery_result("the last build did not succeed")
+	end
+	local started = state.started
+	if type(started) ~= "number" or started ~= started or started == math.huge or started == -math.huge then
+		started = nil
+	end
+
+	local query_dir = normalize_paths and vim.fs.normalize(build_dir) or build_dir
+	local scan_opts = (not normalize_paths) and { raw_paths = true } or nil
+	local declared = M.find_target_executables(query_dir, scan_opts)
 	local declared_set
 	if #declared > 0 then
 		declared_set = {}
@@ -1010,8 +1340,8 @@ function M.resolve_executables(build_dir, last)
 	end
 
 	local by_path = {}
-	for _, exe in ipairs(M.find_executables(build_dir)) do
-		by_path[vim.fs.normalize(exe.path)] = exe
+	for _, exe in ipairs(M.find_executables(query_dir, scan_opts)) do
+		by_path[exe.path] = exe
 	end
 	-- Declared targets may sit outside the scanned depths or outside the build
 	-- tree (CMAKE_RUNTIME_OUTPUT_DIRECTORY); they are still verified.
@@ -1027,17 +1357,25 @@ function M.resolve_executables(build_dir, last)
 
 	local candidates, skipped = {}, 0
 	for _, exe in pairs(by_path) do
-		local declared_match = declared_set ~= nil and declared_set[vim.fs.normalize(exe.path)] == true
-		local touched = last.started ~= nil and exe.mtime >= last.started
-		-- With generator metadata, only declared targets are legitimate: a
-		-- freshly touched helper script is not part of the build's outputs.
-		if declared_match or (declared_set == nil and touched) then
-			exe.verified = true
-			exe.declared = declared_match
-			exe.unchanged = last.started ~= nil and exe.mtime < last.started
-			candidates[#candidates + 1] = exe
-		else
+		if vim.fn.executable(exe.path) ~= 1 then
 			skipped = skipped + 1
+		else
+			local declared_match = declared_set ~= nil and declared_set[exe.path] == true
+			local touched = started ~= nil and exe.mtime >= started
+			-- With generator metadata, only declared targets are legitimate: a
+			-- freshly touched helper script is not part of the build's outputs.
+			if declared_match or (declared_set == nil and touched) then
+				local candidate = {}
+				for key, value in pairs(exe) do
+					candidate[key] = value
+				end
+				candidate.verified = true
+				candidate.declared = declared_match
+				candidate.unchanged = started ~= nil and exe.mtime < started
+				candidates[#candidates + 1] = candidate
+			else
+				skipped = skipped + 1
+			end
 		end
 	end
 	table.sort(candidates, function(a, b)
@@ -1047,6 +1385,7 @@ function M.resolve_executables(build_dir, last)
 		return a.path < b.path
 	end)
 
+	local result
 	if #candidates == 0 then
 		local reason
 		if declared_set then
@@ -1055,29 +1394,67 @@ function M.resolve_executables(build_dir, last)
 			reason = "cannot verify which executable belongs to this build "
 				.. "(no target metadata, and no artifact was modified after the build started)"
 		end
-		return {
+		result = {
 			candidates = {},
 			verified = false,
 			target_aware = declared_set ~= nil,
 			skipped = skipped,
 			reason = reason,
 		}
+	else
+		local reason
+		if not declared_set and skipped > 0 then
+			reason = string.format(
+				"target metadata unavailable — ignored %d executable(s) not modified by this build",
+				skipped
+			)
+		end
+		result = {
+			candidates = candidates,
+			verified = true,
+			target_aware = declared_set ~= nil,
+			skipped = skipped,
+			reason = reason,
+		}
 	end
+	if opts.target ~= nil then
+		result.match = M.match_candidate(result.candidates, opts.target)
+	end
+	return result
+end
 
-	local reason
-	if not declared_set and skipped > 0 then
-		reason = string.format(
-			"target metadata unavailable — ignored %d executable(s) not modified by this build",
-			skipped
-		)
-	end
-	return {
-		candidates = candidates,
-		verified = true,
-		target_aware = declared_set ~= nil,
-		skipped = skipped,
-		reason = reason,
-	}
+--- Discover and verify executable candidates for an explicit build directory
+--- and explicit build state. This is the authoritative candidate-discovery
+--- path: it never reads M.last, scans the supplied directory only once, and
+--- preserves raw build_dir/candidate paths without normalization or escaping.
+--- Build state is `{ ok = boolean, started?: finite number }`; a missing or
+--- unsuccessful state returns no candidates with an explanatory reason.
+--- With no target metadata, only executable artifacts modified at/after
+--- `started` are accepted. With target metadata, only declared targets are
+--- accepted (including unchanged siblings).
+--- `opts.target` (string name or `{ path?, name? }`) adds `result.match` from
+--- match_candidate() without silently choosing among ambiguous candidates.
+---@param build_dir string
+---@param state table
+---@param opts? { target?: string|{ path?: string, name?: string } }
+---@return table { candidates: table[], verified: boolean, target_aware: boolean, skipped: integer, reason?: string, match?: table }
+function M.discover_candidates(build_dir, state, opts)
+	return discover_impl(build_dir, state, opts, false)
+end
+
+--- Resolve executable candidates for run/debug after a successful build.
+--- Legacy compatibility wrapper: uses `last` or M.last, normalizes paths and
+--- delegates to the single discovery/verification implementation above.
+--- Declared target paths are accepted even when they are older than the build
+--- (unchanged sibling targets are legitimate). Without target metadata, only
+--- artifacts modified after the build started are accepted; anything else is
+--- reported as unverifiable instead of being executed.
+---@param build_dir string
+---@param last? table build result (defaults to M.last)
+---@return table { candidates, verified, target_aware, skipped, reason? }
+function M.resolve_executables(build_dir, last)
+	last = last or M.last
+	return discover_impl(build_dir, last, nil, true)
 end
 
 --- True only when `build_dir` is a direct `build` or `build-<kind>` child of `root`.
@@ -1143,13 +1520,19 @@ end
 function M.cmake_clean(root, on_done, opts)
 	on_done = on_done or function() end
 	opts = opts or {}
-	local build_dir = opts.build_dir or (root .. "/build")
 
 	local token = begin_operation("clean")
 	if not token then
 		on_done(false)
 		return
 	end
+	local config = {
+		build_dir = opts.build_dir or (root .. "/build"),
+		force = not not opts.force,
+		preset_dir = opts.preset_dir,
+		validate_build_dir = opts.validate_build_dir,
+	}
+	local build_dir = config.build_dir
 	local function finish(ok)
 		end_operation(token)
 		on_done(ok)
@@ -1166,20 +1549,20 @@ function M.cmake_clean(root, on_done, opts)
 		finish(true)
 		return
 	end
-	local target_ok, target_err = validate_clean_target(root, build_dir, opts)
+	local target_ok, target_err = validate_clean_target(root, build_dir, config)
 	if not target_ok then
 		notify(target_err, vim.log.levels.ERROR)
 		finish(false)
 		return
 	end
-	local preflight_ok, preflight_err = validate_clean_preflight(opts, build_dir, "clean")
+	local preflight_ok, preflight_err = validate_clean_preflight(config, build_dir, "clean")
 	if not preflight_ok then
 		notify(preflight_err, vim.log.levels.ERROR)
 		finish(false)
 		return
 	end
 
-	if not opts.force then
+	if not config.force then
 		if #vim.api.nvim_list_uis() == 0 then
 			notify("no UI available to confirm — clean skipped (" .. build_dir .. ")", vim.log.levels.WARN)
 			finish(false)
@@ -1196,8 +1579,8 @@ function M.cmake_clean(root, on_done, opts)
 	-- build-tree preflight and every independent clean-safety check, even when
 	-- --force skipped the prompt. Runs after confirmation so changes during the
 	-- prompt (symlink swaps, cache removal, tree collision) abort the delete.
-	local final_preflight_ok, final_preflight_err = validate_clean_preflight(opts, build_dir, "clean")
-	local final_target_ok, final_target_err = validate_clean_target(root, build_dir, opts)
+	local final_preflight_ok, final_preflight_err = validate_clean_preflight(config, build_dir, "clean")
+	local final_target_ok, final_target_err = validate_clean_target(root, build_dir, config)
 	if not final_preflight_ok or not final_target_ok then
 		notify(
 			(final_preflight_ok and final_target_err) or final_preflight_err,

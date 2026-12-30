@@ -31,6 +31,25 @@ function M.resolve_project(project)
 	return resolve_project(project)
 end
 
+local function snapshot_project(project)
+	local cache_variables = project.cache_variables
+	if type(cache_variables) == "table" then
+		cache_variables = vim.deepcopy(cache_variables)
+	end
+	return {
+		kind = project.kind,
+		root = project.root,
+		source = project.source,
+		build_dir = project.build_dir,
+		target = project.target,
+		configure_preset = project.configure_preset,
+		build_preset = project.build_preset,
+		cache_variables = cache_variables,
+		preset_dir = project.preset_dir,
+		validate_build_dir = project.validate_build_dir,
+	}
+end
+
 local function notify(msg, level, title)
 	vim.notify("LeVIX: " .. msg, level or vim.log.levels.INFO, { title = title or "LeVIX C++" })
 end
@@ -64,20 +83,20 @@ local function relative_label(path, build_dir)
 end
 
 --- Ask the user to pick an executable verified by this build.
---- Candidates come from build.resolve_executables(): declared CMake targets
---- (including unchanged siblings) and artifacts actually modified by the
---- build. Unverifiable artifacts are refused with an explicit reason.
----@param project table
+--- Candidates come from build.discover_candidates() using the finalized build
+--- result: declared CMake targets (including unchanged siblings) and artifacts
+--- actually modified by the build. Unverifiable artifacts are refused with an
+--- explicit reason.
+---@param flow table private command flow snapshot
+---@param result table finalized operation result
 ---@param on_pick fun(exe: table)
-local function resolve_exe(project, on_pick)
+local function resolve_exe(flow, result, on_pick)
 	local build = require("core.levix.cpp.build")
-	local selection = build.resolve_executables(project.build_dir, build.last)
+	local build_dir = result.build_dir
+	local selection = build.discover_candidates(build_dir, { ok = result.ok == true, started = result.started })
 
 	if #selection.candidates == 0 then
-		notify(
-			selection.reason or ("no verified executable found in " .. project.build_dir),
-			vim.log.levels.ERROR
-		)
+		notify(selection.reason or ("no verified executable found in " .. build_dir), vim.log.levels.ERROR)
 		return
 	end
 	if selection.reason and not selection.target_aware then
@@ -85,14 +104,14 @@ local function resolve_exe(project, on_pick)
 	end
 
 	local exes = selection.candidates
-	if project.target then
+	if flow.target then
 		for _, exe in ipairs(exes) do
-			if exe.name == project.target then
+			if exe.name == flow.target then
 				on_pick(exe)
 				return
 			end
 		end
-		notify("selected target " .. project.target .. " is not in this build — pick another", vim.log.levels.WARN)
+		notify("selected target " .. flow.target .. " is not in this build — pick another", vim.log.levels.WARN)
 	end
 	if #exes == 1 then
 		on_pick(exes[1])
@@ -102,7 +121,7 @@ local function resolve_exe(project, on_pick)
 	vim.ui.select(exes, {
 		prompt = "LeVIX: multiple executables — pick one",
 		format_item = function(exe)
-			local label = relative_label(exe.path, project.build_dir)
+			local label = relative_label(exe.path, build_dir)
 			if exe.unchanged then
 				label = label .. "  [unchanged]"
 			end
@@ -137,25 +156,27 @@ local function cmake_opts(project)
 end
 
 --- Build the current project and hand the executable to `on_exe`.
----@param project table
+---@param flow table private command flow snapshot
 ---@param on_exe fun(exe: table)
-local function build_then(project, on_exe)
+local function build_then(flow, on_exe)
 	local build = require("core.levix.cpp.build")
 
-	if project.kind == "cmake" then
-		local opts = cmake_opts(project)
+	if flow.kind == "cmake" then
+		local opts = cmake_opts(flow)
 		opts.silent_success = true
-		build.cmake_build(project.root, function(ok)
-			if not ok then
+		build.cmake_build(flow.root, function(ok, result)
+			if ok ~= true or type(result) ~= "table" or result.ok ~= true then
 				return
 			end
-			resolve_exe(project, on_exe)
+			resolve_exe(flow, result, on_exe)
 		end, opts)
 	else
-		build.build_single(project.source, function(binary)
-			if binary then
-				on_exe({ name = vim.fn.fnamemodify(binary, ":t"), path = binary })
+		build.build_single(flow.source, function(binary, result)
+			if binary == nil or type(result) ~= "table" or result.ok ~= true or result.artifact == nil then
+				return
 			end
+			local artifact = result.artifact
+			on_exe({ name = vim.fn.fnamemodify(artifact, ":t"), path = artifact })
 		end, { silent_success = true })
 	end
 end
@@ -171,7 +192,8 @@ function M.configure()
 		notify("no CMakeLists.txt found — configure applies to CMake projects only", vim.log.levels.WARN)
 		return
 	end
-	require("core.levix.cpp.build").cmake_configure(project.root, nil, cmake_opts(project))
+	local flow = snapshot_project(project)
+	require("core.levix.cpp.build").cmake_configure(flow.root, nil, cmake_opts(flow))
 end
 
 function M.build()
@@ -179,11 +201,12 @@ function M.build()
 	if not project then
 		return
 	end
+	local flow = snapshot_project(project)
 	local build = require("core.levix.cpp.build")
-	if project.kind == "cmake" then
-		build.cmake_build(project.root, nil, cmake_opts(project))
+	if flow.kind == "cmake" then
+		build.cmake_build(flow.root, nil, cmake_opts(flow))
 	else
-		build.build_single(project.source)
+		build.build_single(flow.source)
 	end
 end
 
@@ -192,8 +215,9 @@ function M.run()
 	if not project then
 		return
 	end
-	build_then(project, function(exe)
-		run_exe(exe, project.root)
+	local flow = snapshot_project(project)
+	build_then(flow, function(exe)
+		run_exe(exe, flow.root)
 	end)
 end
 
@@ -202,8 +226,9 @@ function M.debug()
 	if not project then
 		return
 	end
-	build_then(project, function(exe)
-		require("core.levix.cpp.debug").launch(exe.path, project.root)
+	local flow = snapshot_project(project)
+	build_then(flow, function(exe)
+		require("core.levix.cpp.debug").launch(exe.path, flow.root)
 	end)
 end
 
@@ -212,16 +237,17 @@ function M.clean()
 	if not project then
 		return
 	end
+	local flow = snapshot_project(project)
 	local build = require("core.levix.cpp.build")
-	if project.kind == "cmake" then
-		local opts = cmake_opts(project)
-		build.cmake_clean(project.root, nil, {
+	if flow.kind == "cmake" then
+		local opts = cmake_opts(flow)
+		build.cmake_clean(flow.root, nil, {
 			build_dir = opts.build_dir,
 			preset_dir = opts.preset_dir,
 			validate_build_dir = opts.validate_build_dir,
 		})
 	else
-		build.clean_single(project.source)
+		build.clean_single(flow.source)
 	end
 end
 

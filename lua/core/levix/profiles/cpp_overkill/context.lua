@@ -1090,7 +1090,7 @@ local function valid_build_cache(ctx)
 	return true
 end
 
---- Executables verified by the existing build resolver for this context.
+--- Executables verified by the build candidate-discovery path for this context.
 --- Works across Neovim restarts whenever CMakeCache.txt and generator target
 --- metadata exist in `ctx.build_dir`, and ensures every target stays inside it.
 ---@param ctx table
@@ -1100,12 +1100,10 @@ function M.targets(ctx)
 		return {}
 	end
 	local build = require("core.levix.cpp.build")
-	local declared = build.find_target_executables(ctx.build_dir)
-	if #declared == 0 then
+	local selection = build.discover_candidates(ctx.build_dir, { ok = true })
+	if not selection.target_aware then
 		return {}
 	end
-	local last = (build.last and build.last.ok) and build.last or { ok = true }
-	local selection = build.resolve_executables(ctx.build_dir, last)
 	local norm_build = normalize(ctx.build_dir)
 	local real_build = real_or_norm(ctx.build_dir)
 	local verified = {}
