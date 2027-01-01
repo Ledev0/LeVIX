@@ -1,23 +1,23 @@
--- Dynamic — palette from Hokusai-Inspired Blue Wave (1).png — light
+-- Dynamic — palette from 1406215 (2).png — light
+vim.o.background = "light"
 vim.cmd("hi clear")
 if vim.fn.exists("syntax_on") == 1 then vim.cmd("syntax reset") end
 vim.g.colors_name = "dynamic-light"
-vim.o.background = "light"
 
 local function hi(group, opts) vim.api.nvim_set_hl(0, group, opts) end
 local function bg_mix(hex, t)
   t = t or 0.12
   local r, g, b = tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16)
-  local br, bgc, bb = 240, 241, 242
+  local br, bgc, bb = 241, 241, 241
   return string.format("#%02x%02x%02x", br + (r - br) * t, bgc + (g - bgc) * t, bb + (b - bb) * t)
 end
 
-local bg, surface, surface2 = "#F0F1F2", "#E0E2E4", "#CDD0D4"
-local surface3, border = "#B9BDC3", "#A2A8B0"
-local fg, fg_bright, fg_dim = "#323232", "#202020", "#5F5F5F"
-local accent, accent_soft, accent_deep = "#113F72", "#134882", "#0D325A"
-local sage, warm, slate, mauve, teal = "#586852", "#726740", "#3C536E", "#795865", "#516866"
-local error, warning, success, link = "#BB2925", "#726740", "#586852", "#576675"
+local bg, surface, surface2 = "#F1F1F1", "#E1E2E2", "#D0D0D0"
+local surface3, border = "#BDBDBD", "#A7A8A8"
+local fg, fg_bright, fg_dim = "#2E2C25", "#1E1C18", "#595347"
+local accent, accent_soft, accent_deep = "#65593F", "#60553B", "#665940"
+local sage, warm, slate, mauve, teal = "#515C4B", "#605643", "#4E5C62", "#6B5158", "#4C595F"
+local error, warning, success, link = "#9A331F", "#605643", "#515C4B", "#605746"
 
 hi("Normal", { fg = fg, bg = bg })
 hi("NormalNC", { fg = fg, bg = bg })
@@ -147,3 +147,79 @@ hi("markdownH3", { fg = teal, bold = true })
 hi("markdownLinkText", { fg = link, underline = true })
 hi("markdownCode", { fg = warm, bg = surface })
 hi("markdownCodeBlock", { fg = warm, bg = surface })
+
+-- Standard UI groups (keep every unlabeled font on the palette, never the
+-- opposite-mode defaults)
+hi("NonText", { fg = border })
+hi("EndOfBuffer", { fg = bg })
+hi("Conceal", { fg = fg_dim })
+hi("Directory", { fg = accent_soft })
+hi("Title", { fg = accent_soft, bold = true })
+hi("ErrorMsg", { fg = error, bold = true })
+hi("WarningMsg", { fg = warning })
+hi("ModeMsg", { fg = fg_bright, bold = true })
+hi("MoreMsg", { fg = success })
+hi("Question", { fg = success })
+hi("WildMenu", { fg = bg, bg = accent_soft })
+hi("QuickFixLine", { fg = fg_bright, bg = surface3, bold = true })
+hi("Folded", { fg = fg_dim, bg = surface })
+hi("FoldColumn", { fg = fg_dim, bg = bg })
+hi("StatusLineTerm", { fg = fg_bright, bg = surface2 })
+hi("StatusLineTermNC", { fg = fg_dim, bg = surface })
+hi("DiagnosticOk", { fg = success })
+hi("DiagnosticDeprecated", { sp = error, strikethrough = true })
+hi("DiagnosticUnnecessary", { fg = fg_dim })
+hi("LspReferenceText", { bg = surface2 })
+hi("LspReferenceRead", { bg = surface2 })
+hi("LspReferenceWrite", { bg = surface2 })
+
+-- Treesitter defaults
+hi("@variable", { fg = fg })
+hi("@variable.builtin", { fg = mauve, italic = true })
+hi("@variable.parameter", { fg = fg })
+hi("@variable.member", { fg = fg })
+hi("@constant", { fg = accent_soft })
+hi("@constant.builtin", { fg = accent_soft })
+hi("@constant.macro", { fg = accent_soft })
+hi("@module", { fg = slate })
+hi("@string", { fg = warm })
+hi("@string.escape", { fg = error })
+hi("@string.special", { fg = warm })
+hi("@character", { fg = warm })
+hi("@number", { fg = accent_soft })
+hi("@boolean", { fg = accent_soft })
+hi("@float", { fg = accent_soft })
+hi("@function", { fg = accent_soft })
+hi("@function.builtin", { fg = accent_soft, italic = true })
+hi("@function.call", { fg = accent_soft })
+hi("@function.macro", { fg = accent_soft })
+hi("@method", { fg = accent_soft })
+hi("@method.call", { fg = accent_soft })
+hi("@constructor", { fg = accent_soft })
+hi("@parameter", { fg = fg })
+hi("@keyword", { fg = mauve })
+hi("@keyword.function", { fg = mauve })
+hi("@keyword.operator", { fg = teal })
+hi("@operator", { fg = teal })
+hi("@type", { fg = teal })
+hi("@type.builtin", { fg = teal, italic = true })
+hi("@type.qualifier", { fg = mauve })
+hi("@attribute", { fg = accent_soft })
+hi("@property", { fg = fg })
+hi("@field", { fg = fg })
+hi("@namespace", { fg = slate })
+hi("@label", { fg = mauve })
+hi("@comment", { fg = sage, italic = true })
+hi("@comment.documentation", { fg = sage, italic = true })
+hi("@punctuation.delimiter", { fg = fg_dim })
+hi("@punctuation.bracket", { fg = fg_dim })
+hi("@punctuation.special", { fg = accent_soft })
+hi("@markup.heading", { fg = accent_soft, bold = true })
+hi("@markup.link", { fg = link, underline = true })
+hi("@markup.link.url", { fg = link, underline = true })
+hi("@markup.raw", { fg = warm })
+hi("@markup.list", { fg = mauve })
+hi("@markup.quote", { fg = sage, italic = true })
+hi("@diff.plus", { fg = success })
+hi("@diff.minus", { fg = error })
+hi("@diff.delta", { fg = warning })
