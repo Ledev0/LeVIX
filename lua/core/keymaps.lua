@@ -157,7 +157,8 @@ keymap("n", "<leader>T", function()
 		})
 	else
 		local themes = {
-			"dynamic",
+			"dynamic-dark",
+			"dynamic-light",
 			"catppuccin",
 			"tokyonight",
 			"gruvbox",

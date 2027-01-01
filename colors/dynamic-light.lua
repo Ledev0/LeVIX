@@ -1,23 +1,23 @@
--- Dynamic — palette from boot.png
+-- Dynamic — palette from Hokusai-Inspired Blue Wave (1).png — light
 vim.cmd("hi clear")
 if vim.fn.exists("syntax_on") == 1 then vim.cmd("syntax reset") end
-vim.g.colors_name = "dynamic"
-vim.o.background = "dark"
+vim.g.colors_name = "dynamic-light"
+vim.o.background = "light"
 
 local function hi(group, opts) vim.api.nvim_set_hl(0, group, opts) end
 local function bg_mix(hex, t)
   t = t or 0.12
   local r, g, b = tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16)
-  local br, bgc, bb = 24, 21, 18
+  local br, bgc, bb = 240, 241, 242
   return string.format("#%02x%02x%02x", br + (r - br) * t, bgc + (g - bgc) * t, bb + (b - bb) * t)
 end
 
-local bg, surface, surface2 = "#181512", "#39322A", "#433B30"
-local surface3, border = "#4B4134", "#4D473C"
-local fg, fg_bright, fg_dim = "#C8C8C8", "#D8D8D8", "#7E7D7C"
-local accent, accent_soft, accent_deep = "#A38865", "#B3A38F", "#4B4134"
-local sage, warm, slate, mauve, teal = "#839479", "#9E8A6F", "#7D9099", "#AD838E", "#83A39C"
-local error, warning, success, link = "#AD7223", "#9E8A6F", "#839479", "#BAB0A3"
+local bg, surface, surface2 = "#F0F1F2", "#E0E2E4", "#CDD0D4"
+local surface3, border = "#B9BDC3", "#A2A8B0"
+local fg, fg_bright, fg_dim = "#323232", "#202020", "#5F5F5F"
+local accent, accent_soft, accent_deep = "#113F72", "#134882", "#0D325A"
+local sage, warm, slate, mauve, teal = "#586852", "#726740", "#3C536E", "#795865", "#516866"
+local error, warning, success, link = "#BB2925", "#726740", "#586852", "#576675"
 
 hi("Normal", { fg = fg, bg = bg })
 hi("NormalNC", { fg = fg, bg = bg })

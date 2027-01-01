@@ -248,7 +248,7 @@ DAP UI (`rcarriga/nvim-dap-ui`) opens automatically on debug start, closes on te
 - darkvoid.nvim
 - midnight.nvim
 - monokai.nvim
-- dynamic (local colorscheme generated at `colors/dynamic.lua` from the wallpaper palette by `~/.config/theme/generate.py`; live-reloaded by `core/levix/dynamic.lua` when the file changes, selectable with `:LeVIXDynamic`)
+- dynamic-dark / dynamic-light (local colorschemes generated at `colors/dynamic-dark.lua` and `colors/dynamic-light.lua` from the wallpaper palette by `~/.config/theme/generate.py`; light keeps the wallpaper hues with inverted lightness and contrast-safe darkened accents; both are live-reloaded by `core/levix/dynamic.lua` when the files change, selectable with `<leader>T`, `:LeVIXDynamic dark|light`, `:LeVIXDynamicDark`, `:LeVIXDynamicLight`, or `:LeVIXDynamicToggle`)
 
 `<leader>T` opens Telescope colorscheme picker (with preview disabled) or falls back to `vim.ui.select`. Selection is saved to `.levix_theme_cache` and restored on next startup via `core/options.lua`. Theme picker logic lives in `core/keymaps.lua`.
 
@@ -649,7 +649,9 @@ All keymaps are defined in a single file organized by group. Plugin files only h
 | Key | Description |
 |-----|-------------|
 | `<leader>T` | Switch theme (Telescope picker or vim.ui.select) |
-| `:LeVIXDynamic` | Switch to wallpaper-derived `dynamic` colorscheme |
+| `:LeVIXDynamic [dark\|light]` | Switch to wallpaper-derived Dynamic colorscheme (default `dark`) |
+| `:LeVIXDynamicDark` / `:LeVIXDynamicLight` | Switch to the dark/light Dynamic variant |
+| `:LeVIXDynamicToggle` | Toggle Dynamic dark ↔ light |
 
 ### Navigation
 

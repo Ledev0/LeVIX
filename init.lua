@@ -4,7 +4,7 @@ require("core.options")
 -- Importing keymaps
 require("core.keymaps")
 
--- Wallpaper-derived dynamic theme (generated colors/dynamic.lua)
+-- Wallpaper-derived dynamic themes (generated colors/dynamic-{dark,light}.lua)
 require("core.levix.dynamic").setup()
 
 -- Importing Lazy The Package Manager
